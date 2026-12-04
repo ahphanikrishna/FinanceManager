@@ -22,11 +22,19 @@ body {
 header {
   background: linear-gradient(135deg, var(--primary-color), #1e293b);
   color: white;
-  padding: 1rem 2rem;
+  min-height: 60px;
+  box-sizing: border-box;
+  padding: 0 2rem;
   display: flex;
   justify-content: space-between;
   align-items: center;
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+}
+
+header .brand {
+  margin: 0;
+  font-size: 1.45rem;
+  line-height: 1.2;
 }
 
 header .brand a {
@@ -55,6 +63,11 @@ header nav a:hover { color: white; background-color: rgba(255, 255, 255, 0.12); 
 header nav a.active { color: white; background-color: rgba(255, 255, 255, 0.2); }
 
 main { padding: 2rem; max-width: 1200px; margin: 0 auto; }
+main.transactions-main {
+  box-sizing: border-box;
+  width: 80%;
+  max-width: none;
+}
 
 .flash-messages { margin-bottom: 1.5rem; }
 .alert {
@@ -126,14 +139,15 @@ table tbody tr:hover { background-color: var(--soft-blue); }
 .drop-zone.highlight { background: #e1f0ff; border-color: var(--primary-color); }
 
 @media (max-width: 720px) {
-  header { flex-direction: column; gap: 0.75rem; padding: 1rem 1.25rem; }
+  header { flex-direction: column; gap: 0.35rem; padding: 0.45rem 1.25rem; }
   main { padding: 1.25rem; }
+  main.transactions-main { width: 100%; }
 }
 
 @media (max-width: 480px) {
-  header { padding: 0.75rem 1rem; }
-  header .brand { font-size: 1.5rem; }
-  header nav a { font-size: 0.85rem; padding: 0.5rem 0.6rem; }
+  header { padding: 0.3rem 1rem; }
+  header .brand { font-size: 1.25rem; }
+  header nav a { font-size: 0.85rem; padding: 0.35rem 0.55rem; }
   main { padding: 1rem; }
   .card { padding: 1.1rem; }
   .btn { font-size: 0.9rem; }

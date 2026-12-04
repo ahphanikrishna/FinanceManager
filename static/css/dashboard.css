@@ -13,7 +13,7 @@
 	font-weight: 700;
 }
 
-.dashboard-filter input {
+.dashboard-filter select {
 	border: 1px solid var(--border-color);
 	border-radius: 4px;
 	padding: 0.5rem;

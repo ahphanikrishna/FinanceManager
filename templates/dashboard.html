@@ -7,8 +7,12 @@
 <h2>Financial Dashboard</h2>
 
 <form class="dashboard-filter" method="GET" action="{{ url_for('home_bp.dashboard') }}">
-    <label for="dashboard-month">Month</label>
-    <input id="dashboard-month" name="month" type="month" value="{{ selected_month }}">
+    <label for="dashboard-month">Month and year</label>
+    <select id="dashboard-month" name="month" data-submit-on-change>
+        {% for option in month_options %}
+        <option value="{{ option.value }}" {% if option.value == selected_month %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+    </select>
     <button class="btn btn-primary" type="submit">View month</button>
 </form>
 
@@ -38,7 +42,7 @@
     </div>
 </div>
 
-<div class="dash-tabs" role="tablist" aria-label="Dashboard sections">
+<div class="dash-tabs" data-tab-user="{{ current_user.get_id() }}" role="tablist" aria-label="Dashboard sections">
     <button type="button" class="dash-tab active" data-dash-tab="insights" role="tab" aria-selected="true">Insights</button>
     <button type="button" class="dash-tab" data-dash-tab="grid" role="tab" aria-selected="false">Financial Breakdown</button>
     <button type="button" class="dash-tab" data-dash-tab="graphs" role="tab" aria-selected="false">Trend Graphs</button>

@@ -8,7 +8,7 @@
     {% block extra_css %}{% endblock %}
 </head>
 <body>
-    <header>
+    <header class="{% block header_class %}{% endblock %}">
         <h1 class="brand"><a href="/">Balance Management</a></h1>
         <nav aria-label="Main navigation">
             {% set current_path = request.path %}
@@ -23,7 +23,7 @@
         </nav>
     </header>
 
-    <main>
+    <main class="{% block main_class %}{% endblock %}">
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
                 <div class="flash-messages">

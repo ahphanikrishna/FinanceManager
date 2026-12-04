@@ -2,7 +2,7 @@
 import datetime
 import re
 from sqlalchemy.orm import relationship, validates
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, ForeignKey, Text, UniqueConstraint
 from flask_login import UserMixin
 from .database import Base
 
@@ -14,6 +14,10 @@ class User(UserMixin, Base):
     hashed_password = Column(String)
     gmail_address = Column(String, nullable=True)
     last_gmail_sync_at = Column(DateTime, nullable=True)
+    gmail_oauth_email = Column(String, nullable=True)
+    gmail_oauth_credentials = Column(Text, nullable=True)
+    drive_oauth_email = Column(String, nullable=True)
+    drive_oauth_credentials = Column(Text, nullable=True)
     
     @validates("email")
     def validate_email(self, key, address):

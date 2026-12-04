@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.models import Account, Category, Member, Transaction
 from app.repository import DatabaseRepository
+from .month_filter import available_months
 
 
 transactions_view_bp = Blueprint("transactions_view", __name__)
@@ -78,6 +79,7 @@ def transactions_page():
     selected_category = request.args.get("category", "")
     session = DatabaseRepository().get_session()
     try:
+        month_options = available_months(session, current_user.id, selected_month)
         transaction_query = (
             session.query(Transaction)
             .filter(
@@ -109,6 +111,7 @@ def transactions_page():
                 name: sorted(values) for name, values in category_subcategories.items()
             },
             selected_month=selected_month,
+            month_options=month_options,
             selected_member=selected_member,
             selected_account=selected_account,
             selected_type=selected_type,

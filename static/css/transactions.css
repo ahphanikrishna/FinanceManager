@@ -43,6 +43,25 @@
 	gap: 1.5rem;
 }
 
+.transactions-toolbar {
+	align-items: center;
+	background: var(--bg-color);
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.75rem;
+	margin-bottom: 1rem;
+	padding: 0.5rem 0;
+	position: sticky;
+	top: var(--transactions-app-header-height, 60px);
+	z-index: 40;
+}
+
+.transactions-page-header {
+	position: sticky;
+	top: 0;
+	z-index: 50;
+}
+
 .transaction-tabs {
 	background: rgba(239, 246, 255, 0.72);
 	border: 1px solid rgba(148, 163, 184, 0.2);
@@ -113,8 +132,9 @@
 	border: 1px solid rgba(148, 163, 184, 0.22);
 	border-radius: 16px;
 	box-shadow: 0 8px 18px rgba(15, 23, 42, 0.03);
-	max-width: 230px;
+	max-width: none;
 	margin-left: auto;
+	margin-bottom: 0;
 }
 
 .transaction-month-bar label {
@@ -125,7 +145,7 @@
 	color: #475569;
 }
 
-.transaction-month-bar input {
+.transaction-month-bar select {
 	padding: 0.58rem 0.7rem;
 	border: 1px solid var(--border-color);
 	border-radius: 10px;
@@ -203,7 +223,7 @@
 	width: 100%;
 	max-width: 100%;
 	border-radius: 12px;
-	overflow: hidden;
+	overflow: visible;
 }
 #transactions-table thead th {
 	font-size: 0.7rem;
@@ -211,6 +231,25 @@
 	text-transform: uppercase;
 	color: #475569;
 	font-weight: 700;
+}
+#transactions-table thead tr:first-child th {
+	position: sticky;
+	top: calc(
+		var(--transactions-app-header-height, 60px) +
+		var(--transactions-toolbar-height, 0px) +
+		var(--transactions-top-pagination-height, 0px)
+	);
+	z-index: 20;
+}
+#transactions-table thead .table-filter-row td {
+	position: sticky;
+	top: calc(
+		var(--transactions-app-header-height, 60px) +
+		var(--transactions-toolbar-height, 0px) +
+		var(--transactions-top-pagination-height, 0px) +
+		var(--transactions-column-header-height, 0px)
+	);
+	z-index: 20;
 }
 #transactions-table th,
 #transactions-table td {
@@ -257,6 +296,13 @@
 	justify-content: space-between;
 	gap: 1rem;
 	padding: 0.85rem 1rem 0.2rem;
+}
+
+.table-pagination-top {
+	background: var(--card-bg);
+	position: sticky;
+	top: calc(var(--transactions-app-header-height, 60px) + var(--transactions-toolbar-height, 0px));
+	z-index: 30;
 }
 .page-size-selector {
 	display: flex;

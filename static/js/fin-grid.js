@@ -213,7 +213,18 @@
 
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll('.dash-tab'));
   if (tabButtons.length) {
-    function activateTab(name) {
+    var tabGroup = document.querySelector('.dash-tabs');
+    var tabNames = tabButtons.map(function (btn) {
+      return btn.getAttribute('data-dash-tab');
+    });
+    var storageKey = 'financemanager:dashboard-tab:' + tabGroup.getAttribute('data-tab-user');
+    var defaultBtn = tabButtons.filter(function (btn) {
+      return btn.classList.contains('active');
+    })[0];
+    var defaultTab = defaultBtn ? defaultBtn.getAttribute('data-dash-tab') : 'insights';
+
+    function activateTab(name, persist) {
+      if (tabNames.indexOf(name) === -1) return;
       tabButtons.forEach(function (btn) {
         var on = btn.getAttribute('data-dash-tab') === name;
         btn.classList.toggle('active', on);
@@ -223,16 +234,15 @@
         panel.hidden = panel.getAttribute('data-dash-panel') !== name;
       });
       if (name === 'graphs') initCharts();
+      if (persist) saveTabState(storageKey, name);
     }
     tabButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
-        activateTab(btn.getAttribute('data-dash-tab'));
+        activateTab(btn.getAttribute('data-dash-tab'), true);
       });
     });
-    var defaultBtn = tabButtons.filter(function (btn) {
-      return btn.classList.contains('active');
-    })[0];
-    activateTab(defaultBtn ? defaultBtn.getAttribute('data-dash-tab') : 'insights');
+    var initialTab = restoreTabState(storageKey, tabNames, defaultTab);
+    activateTab(initialTab, false);
   } else {
     initCharts();
   }

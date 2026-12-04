@@ -2,7 +2,27 @@
     initFlashMessageDismissal();
     initTransactionFilters();
     initFileUploadPreview();
+    initMonthFilters();
+    initTransactionsStickyHeader();
 });
+
+function restoreTabState(storageKey, validValues, defaultValue) {
+    try {
+        const storedValue = window.localStorage.getItem(storageKey);
+        return validValues.includes(storedValue) ? storedValue : defaultValue;
+    } catch (error) {
+        console.error('Unable to restore saved tab state.', error);
+        return defaultValue;
+    }
+}
+
+function saveTabState(storageKey, value) {
+    try {
+        window.localStorage.setItem(storageKey, value);
+    } catch (error) {
+        console.error('Unable to save tab state.', error);
+    }
+}
 
 // Flash message auto-dismissal
 function initFlashMessageDismissal() {
@@ -85,6 +105,40 @@ function initFileUploadPreview() {
             fileLabel.textContent = `Selected: ${fileInput.files[0].name}`;
         }
     });
+}
+
+function initMonthFilters() {
+    document.querySelectorAll('select[data-submit-on-change]').forEach((select) => {
+        select.addEventListener('change', () => {
+            if (select.value) {
+                select.form?.requestSubmit();
+            }
+        });
+    });
+}
+
+function initTransactionsStickyHeader() {
+    const header = document.querySelector('.transactions-page-header');
+    const toolbar = document.querySelector('.transactions-toolbar');
+    const topPagination = document.querySelector('[data-table-pagination="top"]');
+    const columnHeader = document.querySelector('#transactions-table thead tr:first-child');
+    if (!header || !toolbar || !topPagination || !columnHeader) return;
+
+    const updateStickyOffsets = () => {
+        const root = document.documentElement;
+        root.style.setProperty('--transactions-app-header-height', `${header.getBoundingClientRect().height}px`);
+        root.style.setProperty('--transactions-toolbar-height', `${toolbar.getBoundingClientRect().height}px`);
+        root.style.setProperty('--transactions-top-pagination-height', `${topPagination.getBoundingClientRect().height}px`);
+        root.style.setProperty('--transactions-column-header-height', `${columnHeader.getBoundingClientRect().height}px`);
+    };
+
+    updateStickyOffsets();
+    if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(updateStickyOffsets);
+        [header, toolbar, topPagination, columnHeader].forEach((element) => observer.observe(element));
+    } else {
+        window.addEventListener('resize', updateStickyOffsets);
+    }
 }
 
 // Generic API Delete helper

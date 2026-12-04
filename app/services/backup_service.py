@@ -8,10 +8,18 @@ restore the same data on any other device.
 import json
 from datetime import date, datetime
 
-from app.models import Account, Balance, Category, Member, Onboarding, Transaction
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import URL
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
+from app.models import Account, Balance, Category, Member, Onboarding, Transaction, User
 
 SCHEMA_VERSION = 1
 BACKUP_SUBJECT_PREFIX = "Finance Tracker backup"
+DATABASE_BACKUP_SUBJECT_PREFIX = "Finance Tracker database backup"
+_USER_DATA_MODELS = (Member, Account, Category, Balance, Onboarding, Transaction)
 
 
 def export_backup(session, user_id):
@@ -90,6 +98,91 @@ def export_backup(session, user_id):
 
 def export_backup_json(session, user_id):
     return json.dumps(export_backup(session, user_id), indent=2)
+
+
+def export_user_sqlite_backup(session, user_id, destination_path):
+    """Write a SQLite archive containing one user's data and no credentials."""
+    user_id = int(user_id)
+    if session.get(User, user_id) is None:
+        raise ValueError("The user to back up does not exist.")
+
+    backup_engine = create_engine(URL.create("sqlite", database=str(destination_path)))
+    backup_session_factory = sessionmaker(bind=backup_engine)
+    try:
+        Base.metadata.create_all(backup_engine)
+        with backup_session_factory.begin() as backup_session:
+            backup_session.add(User(id=user_id))
+            backup_session.flush()
+
+            counts = {}
+            for model in _USER_DATA_MODELS:
+                rows = (
+                    session.query(model)
+                    .filter_by(user_id=user_id)
+                    .order_by(model.id)
+                    .all()
+                )
+                counts[model.__tablename__] = len(rows)
+                for row in rows:
+                    values = {
+                        column.key: getattr(row, column.key)
+                        for column in model.__table__.columns
+                    }
+                    backup_session.add(model(**values))
+            return counts
+    finally:
+        backup_engine.dispose()
+
+
+def import_user_sqlite_backup(session, user_id, source_path):
+    """Replace one user's finance data from a credential-free SQLite archive."""
+    source_engine = create_engine(
+        URL.create(
+            "sqlite",
+            database=f"file:{source_path}?mode=ro",
+            query={"uri": "true"},
+        )
+    )
+    source_session = None
+    try:
+        expected_tables = {"users"}.union(
+            model.__tablename__ for model in _USER_DATA_MODELS
+        )
+        actual_tables = set(inspect(source_engine).get_table_names())
+        if not expected_tables.issubset(actual_tables):
+            raise ValueError("The selected file is not a Finance Manager database backup.")
+
+        with source_engine.connect() as source_connection:
+            user_ids = source_connection.execute(
+                text("SELECT id FROM users ORDER BY id")
+            ).scalars().all()
+            if len(user_ids) != 1 or user_ids[0] is None:
+                raise ValueError("The database backup must contain exactly one user.")
+            source_user_id = user_ids[0]
+
+            for model in _USER_DATA_MODELS:
+                table_name = model.__tablename__
+                other_user_rows = source_connection.execute(
+                    text(
+                        f'SELECT COUNT(*) FROM "{table_name}" '
+                        "WHERE user_id IS NULL OR user_id != :user_id"
+                    ),
+                    {"user_id": source_user_id},
+                ).scalar_one()
+                if other_user_rows:
+                    raise ValueError("The database backup contains unrelated user data.")
+
+        source_session = sessionmaker(bind=source_engine)()
+        payload = export_backup(source_session, source_user_id)
+        return import_backup(session, user_id, payload)
+    except SQLAlchemyError as error:
+        raise ValueError(
+            "The selected file is not a valid Finance Manager database backup."
+        ) from error
+    finally:
+        if source_session is not None:
+            source_session.close()
+        source_engine.dispose()
 
 
 def import_backup(session, user_id, payload):

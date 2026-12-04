@@ -23,6 +23,7 @@ ACTIVE_ENV = select_environment()
 
 from flask import Flask, render_template
 from flask_login import LoginManager, AnonymousUserMixin
+from app.config import settings
 from api import transactions, categories, accounts, members, users, insights, suggestions
 from app.database import Base
 from app.repository import DatabaseRepository, init_db_and_repo
@@ -34,7 +35,7 @@ from views.transactions_view import transactions_view_bp
 from views.onboarding_view import onboarding_bp
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'your-secret-key-here'  # Required for sessions
+app.config["SECRET_KEY"] = settings.SECRET_KEY
 app.db_repository = DatabaseRepository()
 
 

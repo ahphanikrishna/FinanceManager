@@ -22,7 +22,7 @@ def ensure_user_columns(target_engine=engine):
     """Additive migration for pre-existing databases.
 
     SQLite's create_all() does not add new columns to existing tables, so
-    add the Gmail sync columns to users manually when missing.
+    add the Gmail sync and Google Drive backup columns to users when missing.
     """
     from sqlalchemy import text
 
@@ -37,3 +37,11 @@ def ensure_user_columns(target_engine=engine):
             conn.execute(text("ALTER TABLE users ADD COLUMN gmail_address VARCHAR"))
         if "last_gmail_sync_at" not in existing_columns:
             conn.execute(text("ALTER TABLE users ADD COLUMN last_gmail_sync_at DATETIME"))
+        if "gmail_oauth_email" not in existing_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN gmail_oauth_email VARCHAR"))
+        if "gmail_oauth_credentials" not in existing_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN gmail_oauth_credentials TEXT"))
+        if "drive_oauth_email" not in existing_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN drive_oauth_email VARCHAR"))
+        if "drive_oauth_credentials" not in existing_columns:
+            conn.execute(text("ALTER TABLE users ADD COLUMN drive_oauth_credentials TEXT"))

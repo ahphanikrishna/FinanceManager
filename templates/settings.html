@@ -17,7 +17,7 @@
     <button class="settings-tab {% if active_tab == 'members' %}active{% endif %}" id="tab-members" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'members' else 'false' }}" aria-controls="panel-members" data-settings-tab="members">Members</button>
     <button class="settings-tab {% if active_tab == 'accounts' %}active{% endif %}" id="tab-accounts" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'accounts' else 'false' }}" aria-controls="panel-accounts" data-settings-tab="accounts">Accounts</button>
     <button class="settings-tab {% if active_tab == 'categories' %}active{% endif %}" id="tab-categories" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'categories' else 'false' }}" aria-controls="panel-categories" data-settings-tab="categories">Categories</button>
-    <button class="settings-tab {% if active_tab == 'gmail' %}active{% endif %}" id="tab-gmail" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'gmail' else 'false' }}" aria-controls="panel-gmail" data-settings-tab="gmail">Gmail Sync</button>
+    <button class="settings-tab {% if active_tab == 'drive' %}active{% endif %}" id="tab-drive" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'drive' else 'false' }}" aria-controls="panel-drive" data-settings-tab="drive">Google Drive</button>
 </div>
 
 <div class="settings-panels">
@@ -155,71 +155,57 @@
             {% endfor %}
         </div>
     </section>
-    <section class="settings-panel {% if active_tab == 'gmail' %}active{% endif %}" id="panel-gmail" role="tabpanel" aria-labelledby="tab-gmail" data-settings-panel="gmail" {% if active_tab != 'gmail' %}hidden{% endif %}>
+    <section class="settings-panel {% if active_tab == 'drive' %}active{% endif %}" id="panel-drive" role="tabpanel" aria-labelledby="tab-drive" data-settings-panel="drive" {% if active_tab != 'drive' %}hidden{% endif %}>
         <div class="settings-panel-header">
-            <h3>Gmail Sync</h3>
-            <p>Auto-download bank statements from a linked Google mailbox and import them.</p>
+            <h3>Google Drive backups</h3>
+            <p>Backups are saved only to a FinanceManager folder in your Drive; Gmail is not accessed.</p>
         </div>
-
-        {% if not gmail.configured %}
-        <p class="alert alert-warning">Gmail is not configured: {{ gmail.reason }}</p>
-        {% endif %}
-
-        <div class="settings-row">
-            <span>Linked mailbox</span>
-            <span>{{ gmail.account_email or '—' }}</span>
+        <div class="settings-list">
+            <h4>1. Link Google Drive</h4>
+            {% if drive.account_email %}
+            <p class="field-note">Connected as {{ drive.account_email }}.</p>
+            {% endif %}
+            <form method="POST" action="{{ url_for('settings.connect_drive_oauth') }}">
+                <input type="hidden" name="csrf_token" value="{{ drive.csrf_token }}">
+                <button class="btn" type="submit" {% if not drive.oauth_configured %}disabled{% endif %}>Link Google Drive</button>
+            </form>
+            {% if not drive.oauth_configured %}
+            <p class="alert alert-warning">{{ drive.oauth_reason }}</p>
+            {% endif %}
         </div>
-        <div class="settings-row">
-            <span>Last sync</span>
-            <span>{{ gmail.last_sync.strftime('%Y-%m-%d %H:%M') if gmail.last_sync else 'Never' }}</span>
-        </div>
-
-        <form class="form-group" method="POST" action="{{ url_for('settings.save_gmail_address') }}">
-            <label for="gmail-address">Your Gmail address</label>
-            <input id="gmail-address" name="gmail_address" type="email" value="{{ gmail.address or '' }}" placeholder="you@gmail.com">
-            <button class="btn btn-primary" type="submit">Save address</button>
-        </form>
-
-        <form method="POST" action="{{ url_for('settings.test_gmail_email') }}">
-            <button class="btn" type="submit">Send test email</button>
-        </form>
-
-        <form method="POST" action="{{ url_for('settings.fetch_gmail_statements') }}" class="gmail-fetch-form">
-            <div class="form-group">
-                <label for="gmail-month">Statement month</label>
-                <input id="gmail-month" name="month" type="month" value="{{ gmail.month }}">
-            </div>
-            <div class="form-group">
-                <label for="gmail-account">Import into account</label>
-                <select id="gmail-account" name="account_id" required>
-                    <option value="">Select account</option>
-                    {% for account in accounts %}
-                    <option value="{{ account.id }}">{{ account.account_name }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <div class="form-group">
-                <label for="gmail-member">Member</label>
-                <select id="gmail-member" name="member_id" required>
-                    <option value="">Select member</option>
-                    {% for member in members %}
-                    <option value="{{ member.id }}">{{ member.name }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <button class="btn btn-primary" type="submit">Download &amp; import statements</button>
-        </form>
-        <p class="field-note">Bank statements must arrive in the linked Google mailbox (forward or CC bank emails there). One click downloads the attachments and imports them via the matching bank parser.</p>
 
         <div class="settings-list">
-            <h4>Back up &amp; restore your data</h4>
-            <p class="field-note">Your data lives on this device. Back it up to your own Gmail address to carry it to any other device: send a backup here, then on the new device use Restore (it replaces the data currently on that device).</p>
-            <form method="POST" action="{{ url_for('settings.backup_to_gmail') }}">
-                <button class="btn btn-primary" type="submit">Back up my data to Gmail</button>
+            <h4>2. Back up current user's database</h4>
+            <form method="POST" action="{{ url_for('settings.backup_database_to_drive') }}">
+                <input type="hidden" name="csrf_token" value="{{ drive.csrf_token }}">
+                <button class="btn btn-primary" type="submit" {% if not drive.account_email %}disabled{% endif %}>Back up database</button>
             </form>
-            <form method="POST" action="{{ url_for('settings.restore_from_gmail') }}">
-                <button class="btn" type="submit">Restore latest backup from Gmail</button>
+        </div>
+
+        <div class="settings-list">
+            <h4>3. Restore current user's database</h4>
+            <p class="field-note">The newest 100 dated backups are listed; older Drive files are left untouched. Restoring replaces this user's finance data but keeps the login and Drive link.</p>
+            {% if drive.backup_error %}
+            <p class="alert alert-warning">{{ drive.backup_error }}</p>
+            {% endif %}
+            {% if drive.backups %}
+            <form method="POST" action="{{ url_for('settings.restore_database_from_drive') }}">
+                <input type="hidden" name="csrf_token" value="{{ drive.csrf_token }}">
+                <div class="form-group">
+                    <label for="drive-backup-id">Backup date and time</label>
+                    <select id="drive-backup-id" name="file_id" required>
+                        {% for backup in drive.backups %}
+                        <option value="{{ backup.id }}">{{ backup.date }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <button class="btn btn-primary" type="submit">Restore selected backup</button>
             </form>
+            {% elif drive.account_email and not drive.backup_error %}
+            <p class="empty-state">No database backups found in this Drive account.</p>
+            {% else %}
+            <p class="empty-state">Link Google Drive to view available backups.</p>
+            {% endif %}
         </div>
     </section>
 </div>
@@ -227,6 +213,21 @@
 
 {% block extra_js %}
 <script>
+    const driveLinkForm = document.querySelector('#panel-drive form[action$="/settings/drive/oauth/connect"]');
+    if (driveLinkForm && {{ 'true' if config.DEBUG or request.args.get('debug_drive') == '1' else 'false' }}) {
+        const driveLinkButton = driveLinkForm.querySelector('button[type="submit"]');
+        const csrfField = driveLinkForm.querySelector('input[name="csrf_token"]');
+        console.info('[Google Drive OAuth] Link form ready', {
+            disabled: Boolean(driveLinkButton && driveLinkButton.disabled),
+            csrfTokenPresent: Boolean(csrfField && csrfField.value),
+        });
+        driveLinkForm.addEventListener('submit', () => {
+            console.info('[Google Drive OAuth] Link request submitted');
+        });
+    } else if (!driveLinkForm) {
+        console.warn('[Google Drive OAuth] Link form was not found on this page');
+    }
+
     document.querySelectorAll('[data-settings-tab]').forEach((tab) => {
         tab.addEventListener('click', () => {
             const selected = tab.dataset.settingsTab;

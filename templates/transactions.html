@@ -1,20 +1,45 @@
 {% extends "base.html" %}
 
 {% block title %}Transactions - Finance Tracker{% endblock %}
+{% block header_class %}transactions-page-header{% endblock %}
+{% block main_class %}transactions-main{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/transactions.css') }}">{% endblock %}
+
+{% macro table_pagination(position) %}
+<div class="table-pagination{% if position == 'top' %} table-pagination-top{% endif %}" data-table-pagination="{{ position }}">
+    <div class="page-size-selector">
+        <label for="transactions-page-size-{{ position }}">Rows per page</label>
+        <select id="transactions-page-size-{{ position }}" data-page-size>
+            <option value="10" selected>10</option>
+            <option value="25">25</option>
+            <option value="50">50</option>
+        </select>
+    </div>
+    <div class="pagination-controls">
+        <button class="pagination-button" type="button" data-page-action="prev">Prev</button>
+        <span data-page-info>Page 1 of 1</span>
+        <button class="pagination-button" type="button" data-page-action="next">Next</button>
+    </div>
+</div>
+{% endmacro %}
 
 {% block content %}
 <div class="transactions-shell">
 <div class="transactions-layout">
-    <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap;">
-        <nav class="transaction-tabs" role="tablist" aria-label="Transaction sections">
+    <div class="transactions-toolbar">
+        <nav class="transaction-tabs" data-transaction-tab-group data-tab-user="{{ user_id }}" role="tablist" aria-label="Transaction sections">
             <button class="transaction-tab" type="button" role="tab" aria-selected="false" aria-controls="transaction-upload-panel" data-transaction-tab="upload">Upload transactions</button>
             <button class="transaction-tab active" type="button" role="tab" aria-selected="true" aria-controls="transaction-view-panel" data-transaction-tab="view">View transactions</button>
         </nav>
 
         <form class="transaction-month-bar" method="GET" action="{{ url_for('transactions_view.transactions_page') }}">
-            <label for="transactions-month">Month</label>
-            <input id="transactions-month" name="month" type="month" value="{{ selected_month }}">
+            <label for="transactions-month">Month and year</label>
+            <select id="transactions-month" name="month" data-submit-on-change>
+                {% for option in month_options %}
+                <option value="{{ option.value }}" {% if option.value == selected_month %}selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+            </select>
+            <button class="btn btn-primary btn-sm" type="submit">View month</button>
         </form>
         <button id="auto-categorize-button" class="btn btn-primary btn-sm" type="button">Auto-categorize uncategorized</button>
         <span id="auto-categorize-status" class="auto-categorize-status" aria-live="polite"></span>
@@ -136,6 +161,7 @@
 
         <section id="transaction-view-panel" class="transaction-tab-panel active" role="tabpanel" data-transaction-panel="view">
         <section class="card transaction-list-card">
+            {{ table_pagination('top') }}
     <div class="table-scroll">
         <table id="transactions-table">
             <thead>
@@ -232,21 +258,7 @@
         </table>
     </div>
 
-    <div class="table-pagination">
-        <div class="page-size-selector">
-            <label for="transactions-page-size">Rows per page</label>
-            <select id="transactions-page-size">
-                <option value="10" selected>10</option>
-                <option value="25">25</option>
-                <option value="50">50</option>
-            </select>
-        </div>
-        <div class="pagination-controls">
-            <button id="transactions-prev" class="pagination-button" type="button">Prev</button>
-            <span id="transactions-page-info">Page 1 of 1</span>
-            <button id="transactions-next" class="pagination-button" type="button">Next</button>
-        </div>
-    </div>
+    {{ table_pagination('bottom') }}
 </section>
         </section>
     </div>
@@ -282,12 +294,12 @@
     const table = document.getElementById('transactions-table');
     const rows = Array.from(table?.querySelectorAll('tbody tr') || []);
     const columnFilters = Array.from(document.querySelectorAll('[data-column-filter]'));
-    const pageSizeSelect = document.getElementById('transactions-page-size');
-    const prevPageButton = document.getElementById('transactions-prev');
-    const nextPageButton = document.getElementById('transactions-next');
-    const pageInfo = document.getElementById('transactions-page-info');
+    const pageSizeSelects = Array.from(document.querySelectorAll('[data-page-size]'));
+    const prevPageButtons = Array.from(document.querySelectorAll('[data-page-action="prev"]'));
+    const nextPageButtons = Array.from(document.querySelectorAll('[data-page-action="next"]'));
+    const pageInfoElements = Array.from(document.querySelectorAll('[data-page-info]'));
     let currentPage = 1;
-    let rowsPerPage = Number(pageSizeSelect?.value || 10);
+    let rowsPerPage = Number(pageSizeSelects[0]?.value || 10);
 
     function normalize(value) {
         return String(value || '').trim().toLowerCase();
@@ -324,18 +336,16 @@
     }
 
     function updatePagination(filteredRows, totalPages) {
-        if (!pageInfo || !prevPageButton || !nextPageButton) {
-            return;
-        }
-
-        if (filteredRows.length === 0) {
-            pageInfo.textContent = 'Page 0 of 0';
-        } else {
-            pageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
-        }
-
-        prevPageButton.disabled = currentPage <= 1;
-        nextPageButton.disabled = currentPage >= totalPages || filteredRows.length === 0;
+        const pageText = filteredRows.length === 0 ? 'Page 0 of 0' : `Page ${currentPage} of ${totalPages}`;
+        pageInfoElements.forEach((element) => {
+            element.textContent = pageText;
+        });
+        prevPageButtons.forEach((button) => {
+            button.disabled = currentPage <= 1;
+        });
+        nextPageButtons.forEach((button) => {
+            button.disabled = currentPage >= totalPages || filteredRows.length === 0;
+        });
     }
 
     function renderTable() {
@@ -363,12 +373,6 @@
         updatePagination(filteredRows, totalPages);
     }
 
-    monthInput?.addEventListener('change', () => {
-        if (monthInput.value) {
-            monthInput.closest('form')?.submit();
-        }
-    });
-
     columnFilters.forEach((input) => {
         input.addEventListener('input', () => {
             currentPage = 1;
@@ -389,26 +393,35 @@
         renderTable();
     });
 
-    pageSizeSelect?.addEventListener('change', () => {
-        rowsPerPage = Number(pageSizeSelect.value || 10);
-        currentPage = 1;
-        renderTable();
+    pageSizeSelects.forEach((select) => {
+        select.addEventListener('change', () => {
+            rowsPerPage = Number(select.value || 10);
+            pageSizeSelects.forEach((otherSelect) => {
+                otherSelect.value = String(rowsPerPage);
+            });
+            currentPage = 1;
+            renderTable();
+        });
     });
 
-    prevPageButton?.addEventListener('click', () => {
-        if (currentPage > 1) {
-            currentPage -= 1;
-            renderTable();
-        }
+    prevPageButtons.forEach((button) => {
+        button.addEventListener('click', () => {
+            if (currentPage > 1) {
+                currentPage -= 1;
+                renderTable();
+            }
+        });
     });
 
-    nextPageButton?.addEventListener('click', () => {
-        const filteredRows = getFilteredRows();
-        const totalPages = Math.max(1, Math.ceil(filteredRows.length / rowsPerPage));
-        if (currentPage < totalPages) {
-            currentPage += 1;
-            renderTable();
-        }
+    nextPageButtons.forEach((button) => {
+        button.addEventListener('click', () => {
+            const filteredRows = getFilteredRows();
+            const totalPages = Math.max(1, Math.ceil(filteredRows.length / rowsPerPage));
+            if (currentPage < totalPages) {
+                currentPage += 1;
+                renderTable();
+            }
+        });
     });
 
     renderTable();
@@ -421,21 +434,40 @@
         }
     });
 
-    document.querySelectorAll('[data-transaction-tab]').forEach((tab) => {
+    const transactionTabs = Array.from(document.querySelectorAll('[data-transaction-tab]'));
+    const transactionTabPanels = Array.from(document.querySelectorAll('[data-transaction-panel]'));
+    const transactionTabGroup = document.querySelector('[data-transaction-tab-group]');
+    const transactionTabNames = transactionTabs.map((tab) => tab.dataset.transactionTab);
+    const transactionTabStorageKey = `financemanager:transactions-tab:${transactionTabGroup.dataset.tabUser}`;
+
+    function activateTransactionTab(selected, persist) {
+        if (!transactionTabNames.includes(selected)) {
+            return;
+        }
+
+        transactionTabs.forEach((tab) => {
+            const active = tab.dataset.transactionTab === selected;
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        transactionTabPanels.forEach((panel) => {
+            const active = panel.dataset.transactionPanel === selected;
+            panel.classList.toggle('active', active);
+            panel.hidden = !active;
+        });
+        if (persist) {
+            saveTabState(transactionTabStorageKey, selected);
+        }
+    }
+
+    const defaultTransactionTab = transactionTabs.find((tab) => tab.classList.contains('active'))?.dataset.transactionTab || 'view';
+    const initialTransactionTab = restoreTabState(transactionTabStorageKey, transactionTabNames, defaultTransactionTab);
+    transactionTabs.forEach((tab) => {
         tab.addEventListener('click', () => {
-            const selected = tab.dataset.transactionTab;
-            document.querySelectorAll('[data-transaction-tab]').forEach((item) => {
-                const active = item.dataset.transactionTab === selected;
-                item.classList.toggle('active', active);
-                item.setAttribute('aria-selected', active ? 'true' : 'false');
-            });
-            document.querySelectorAll('[data-transaction-panel]').forEach((panel) => {
-                const active = panel.dataset.transactionPanel === selected;
-                panel.classList.toggle('active', active);
-                panel.hidden = !active;
-            });
+            activateTransactionTab(tab.dataset.transactionTab, true);
         });
     });
+    activateTransactionTab(initialTransactionTab, false);
 
     // ---- Historical category suggestions (all overridable) ----
     const suggestionHint = document.getElementById('category-suggestion-hint');

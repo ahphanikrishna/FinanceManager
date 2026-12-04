@@ -6,6 +6,7 @@ from flask_login import current_user, login_required
 from app.models import Onboarding, Transaction
 from app.repository import DatabaseRepository
 from app.services import insights_service, onboarding_service
+from .month_filter import available_months
 
 home_bp = Blueprint('home_bp', __name__, url_prefix='/')
 
@@ -57,6 +58,7 @@ def dashboard():
 
     session = repository.get_session()
     try:
+        month_options = available_months(session, current_user.id, selected_month)
         progress = onboarding_service.get_progress(session, user_id)
         insights = insights_service.dashboard_payload(session, user_id, selected_month)
         fin_grid = insights_service.financial_grid_payload(session, user_id, selected_month)
@@ -67,6 +69,7 @@ def dashboard():
         'dashboard.html',
         totals=totals,
         selected_month=selected_month,
+        month_options=month_options,
         setup_complete=onboarding_service.is_complete(progress),
         insights=insights,
         fin_grid=fin_grid,

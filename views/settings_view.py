@@ -1,13 +1,31 @@
+import hmac
 import json
-from datetime import date, datetime, timedelta
+import secrets
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import (
+    Blueprint,
+    current_app,
+    flash,
+    redirect,
+    render_template,
+    request,
+    session as flask_session,
+    url_for,
+)
 from flask_login import current_user, login_required
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models import Account, Category, Member, User
 from app.repository import DatabaseRepository
-from app.services import backup_service, gmail_service, statement_import
+from app.services import (
+    backup_service,
+    gmail_service,
+    google_drive_service,
+    statement_import,
+)
 
 
 settings_bp = Blueprint("settings", __name__)
@@ -17,6 +35,10 @@ _ENTITY_CONFIG = {
     "categories": (Category, ("Category", "subcategory", "type")),
     "members": (Member, ("name",)),
 }
+_DRIVE_API_DISABLED_MESSAGE = (
+    "Google Drive API is disabled for this Google Cloud project. Enable it in "
+    "Google Cloud Console, wait a few minutes, then retry."
+)
 
 
 def _get_entities(session, model):
@@ -30,7 +52,9 @@ def settings():
     session = repository.get_session()
     try:
         active_tab = request.args.get("tab", "members")
-        if active_tab not in _ENTITY_CONFIG and active_tab not in ("gmail", "profile"):
+        if active_tab == "gmail":
+            active_tab = "drive"
+        if active_tab not in _ENTITY_CONFIG and active_tab not in ("drive", "profile"):
             active_tab = "members"
         categories = _get_entities(session, Category)
         category_types = ("Expenditure", "Income", "Investment", "Transfer")
@@ -57,29 +81,71 @@ def settings():
             ),
             members=_get_entities(session, Member),
             active_tab=active_tab,
-            gmail=_gmail_state(session),
+            drive=_drive_state(session, load_backups=active_tab == "drive"),
             profile={"username": current_user.username, "email": current_user.email},
         )
     finally:
         session.close()
 
 
-def _default_month():
-    # Start on the previous month: it is the last fully settled period.
-    previous = date.today().replace(day=1) - timedelta(days=1)
-    return previous.strftime("%Y-%m")
+def _drive_state(session, load_backups=False):
+    oauth_configured, oauth_reason = google_drive_service.is_oauth_client_configured()
+    oauth_user = session.get(User, current_user.id)
+    backups = []
+    backup_error = None
+    if load_backups and oauth_user and oauth_user.drive_oauth_credentials:
+        from cryptography.fernet import InvalidToken
+        from google.auth.exceptions import GoogleAuthError
+        from googleapiclient.errors import HttpError
+        from httplib2 import HttpLib2Error
+        from requests.exceptions import RequestException
 
+        try:
+            backups = google_drive_service.list_database_backups(oauth_user, limit=100)
+            session.commit()
+        except HttpError as error:
+            session.rollback()
+            if google_drive_service.is_drive_api_disabled(error):
+                backup_error = _DRIVE_API_DISABLED_MESSAGE
+            elif getattr(error.resp, "status", None) == 403:
+                backup_error = "Re-link Google Drive and approve access to app-created files."
+            else:
+                backup_error = f"Could not load restore points ({type(error).__name__})."
+        except (
+            GoogleAuthError,
+            HttpLib2Error,
+            RequestException,
+            InvalidToken,
+            OSError,
+            ValueError,
+            SQLAlchemyError,
+        ) as error:
+            session.rollback()
+            backup_error = f"Could not load restore points ({type(error).__name__})."
 
-def _gmail_state(session):
-    configured, reason = gmail_service.is_configured()
     return {
-        "configured": configured,
-        "reason": reason,
-        "account_email": gmail_service.account_email() if configured else None,
-        "address": current_user.gmail_address,
-        "last_sync": current_user.last_gmail_sync_at,
-        "month": _default_month(),
+        "oauth_configured": oauth_configured,
+        "oauth_reason": oauth_reason,
+        "account_email": oauth_user.drive_oauth_email if oauth_user else None,
+        "backups": backups,
+        "backup_error": backup_error,
+        "redirect_uri": url_for("settings.drive_oauth_callback", _external=True),
+        "csrf_token": _settings_csrf_token(),
     }
+
+
+def _settings_csrf_token():
+    token = flask_session.get("settings_csrf_token")
+    if token is None:
+        token = secrets.token_urlsafe(32)
+        flask_session["settings_csrf_token"] = token
+    return token
+
+
+def _valid_settings_csrf_token():
+    expected = flask_session.get("settings_csrf_token")
+    submitted = request.form.get("csrf_token")
+    return bool(expected and submitted and hmac.compare_digest(expected, submitted))
 
 
 @settings_bp.route("/settings/profile", methods=["POST"])
@@ -123,6 +189,12 @@ def save_gmail_address():
     session = DatabaseRepository().get_session()
     try:
         user = session.get(User, current_user.id)
+        if user.gmail_oauth_email and address != user.gmail_oauth_email:
+            flash(
+                "Disconnect the linked Gmail account before changing its address.",
+                "error",
+            )
+            return redirect(url_for("settings.settings", tab="gmail"))
         user.gmail_address = address
         session.commit()
     except SQLAlchemyError:
@@ -131,6 +203,126 @@ def save_gmail_address():
     finally:
         session.close()
     return redirect(url_for("settings.settings", tab="gmail"))
+
+
+@settings_bp.route("/settings/drive/oauth/connect", methods=["POST"])
+@login_required
+def connect_drive_oauth():
+    if not _valid_settings_csrf_token():
+        flash("Google Drive connection could not be verified. Reload and try again.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    configured, reason = google_drive_service.is_oauth_client_configured()
+    if not configured:
+        flash(f"Cannot connect Google Drive: {reason}", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    redirect_uri = url_for("settings.drive_oauth_callback", _external=True)
+    try:
+        flow = google_drive_service.create_google_drive_oauth_flow(redirect_uri)
+        authorization_url, state = flow.authorization_url(
+            access_type="offline",
+            prompt="consent",
+            include_granted_scopes="false",
+        )
+        if not flow.code_verifier:
+            raise ValueError("Google OAuth did not create a PKCE code verifier.")
+    except (OSError, ValueError):
+        current_app.logger.exception("Could not start Google Drive OAuth")
+        flash("Could not start Google Drive authorization. Check the OAuth client file.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    flask_session["drive_oauth_state"] = state
+    flask_session["drive_oauth_redirect_uri"] = redirect_uri
+    flask_session["drive_oauth_user_id"] = current_user.id
+    flask_session["drive_oauth_code_verifier"] = (
+        google_drive_service.encrypt_drive_oauth_code_verifier(flow.code_verifier)
+    )
+    return redirect(authorization_url)
+
+
+@settings_bp.route("/settings/drive/oauth/callback")
+@login_required
+def drive_oauth_callback():
+    state = flask_session.pop("drive_oauth_state", None)
+    redirect_uri = flask_session.pop("drive_oauth_redirect_uri", None)
+    oauth_user_id = flask_session.pop("drive_oauth_user_id", None)
+    encrypted_code_verifier = flask_session.pop("drive_oauth_code_verifier", None)
+    if (
+        not state
+        or request.args.get("state") != state
+        or oauth_user_id != current_user.id
+        or not redirect_uri
+        or not encrypted_code_verifier
+    ):
+        flash("Google Drive authorization could not be verified. Please try again.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+    if request.args.get("error"):
+        flash("Google Drive authorization was not completed.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    from cryptography.fernet import InvalidToken
+    from google.auth.exceptions import GoogleAuthError
+    from oauthlib.oauth2 import OAuth2Error
+    from requests.exceptions import RequestException
+
+    try:
+        flow = google_drive_service.create_google_drive_oauth_flow(
+            redirect_uri,
+            state=state,
+            code_verifier=google_drive_service.decrypt_drive_oauth_code_verifier(
+                encrypted_code_verifier
+            ),
+        )
+        flow.fetch_token(authorization_response=request.url)
+        credentials = flow.credentials
+        if not credentials.refresh_token:
+            flash(
+                "Google did not provide offline access. Reconnect and approve access.",
+                "error",
+            )
+            return redirect(url_for("settings.settings", tab="drive"))
+        email = google_drive_service.verify_google_account_email(
+            credentials, flow.client_config["client_id"]
+        )
+
+        db_session = DatabaseRepository().get_session()
+        try:
+            user = db_session.get(User, current_user.id)
+            if user is None:
+                flash("Your Finance Manager account could not be found.", "error")
+                return redirect(url_for("settings.settings", tab="drive"))
+            user.drive_oauth_email = email
+            user.drive_oauth_credentials = (
+                google_drive_service.encrypt_drive_oauth_credentials(credentials)
+            )
+            user.gmail_oauth_email = None
+            user.gmail_oauth_credentials = None
+            db_session.commit()
+        except SQLAlchemyError:
+            db_session.rollback()
+            raise
+        finally:
+            db_session.close()
+    except (
+        GoogleAuthError,
+        OAuth2Error,
+        RequestException,
+        InvalidToken,
+        OSError,
+        ValueError,
+        SQLAlchemyError,
+    ) as error:
+        current_app.logger.exception("Google Drive OAuth callback failed")
+        flash(
+            f"Google Drive could not be connected ({type(error).__name__}). Check the "
+            "OAuth client and redirect URI, then try again.",
+            "error",
+        )
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    flash(f"Google Drive connected as {email}.", "success")
+    return redirect(url_for("settings.settings", tab="drive"))
 
 
 @settings_bp.route("/settings/backup", methods=["POST"])
@@ -174,6 +366,174 @@ def backup_to_gmail():
     finally:
         session.close()
     return redirect(url_for("settings.settings", tab="gmail"))
+
+
+@settings_bp.route("/settings/backup/database", methods=["POST"])
+@login_required
+def backup_database_to_drive():
+    """Save a SQLite archive containing only the signed-in user's data to Drive."""
+    if not _valid_settings_csrf_token():
+        flash("Backup request could not be verified. Reload and try again.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    configured, reason = google_drive_service.is_token_encryption_configured()
+    if not configured:
+        flash(f"Database backup unavailable: {reason}", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+    if (
+        not current_user.drive_oauth_credentials
+        or not current_user.drive_oauth_email
+    ):
+        flash("Link Google Drive before creating a database backup.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    backup_time = datetime.now()
+    filename = f"finance-manager-user-backup-{backup_time:%Y%m%d-%H%M%S-%f}.db"
+    session = DatabaseRepository().get_session()
+    try:
+        with tempfile.TemporaryDirectory(prefix="finance-tracker-db-backup-") as directory:
+            backup_path = Path(directory) / filename
+            counts = backup_service.export_user_sqlite_backup(
+                session, current_user.id, backup_path
+            )
+            size = backup_path.stat().st_size
+            if size > google_drive_service.MAX_DATABASE_BACKUP_BYTES:
+                max_size_mib = google_drive_service.MAX_DATABASE_BACKUP_BYTES / (1024 * 1024)
+                flash(
+                    f"Database backup exceeds the {max_size_mib:g} MiB Drive upload "
+                    "limit. No backup was uploaded.",
+                    "error",
+                )
+                return redirect(url_for("settings.settings", tab="drive"))
+            content = backup_path.read_bytes()
+    except (OSError, SQLAlchemyError, ValueError) as error:
+        session.rollback()
+        flash(f"Could not create the database backup: {error}", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+    finally:
+        session.close()
+
+    from cryptography.fernet import InvalidToken
+    from google.auth.exceptions import GoogleAuthError
+    from googleapiclient.errors import HttpError
+    from httplib2 import HttpLib2Error
+    from requests.exceptions import RequestException
+
+    oauth_session = DatabaseRepository().get_session()
+    try:
+        drive_user = oauth_session.get(User, current_user.id)
+        if (
+            drive_user is None
+            or not drive_user.drive_oauth_credentials
+            or not drive_user.drive_oauth_email
+        ):
+            flash("Link Google Drive before creating a database backup.", "error")
+            return redirect(url_for("settings.settings", tab="drive"))
+        google_drive_service.upload_database_backup(
+            drive_user, filename, content
+        )
+        oauth_session.commit()
+    except InvalidToken:
+        oauth_session.rollback()
+        flash("The saved Google Drive token cannot be decrypted. Reconnect Drive.", "error")
+    except HttpError as error:
+        oauth_session.rollback()
+        if google_drive_service.is_drive_api_disabled(error):
+            flash(_DRIVE_API_DISABLED_MESSAGE, "error")
+        elif getattr(error.resp, "status", None) == 403:
+            flash("Google Drive denied access. Re-link Drive and approve app-created files.", "error")
+        else:
+            flash(f"Database backup upload failed ({type(error).__name__}).", "error")
+    except (
+        GoogleAuthError,
+        HttpLib2Error,
+        RequestException,
+        OSError,
+        ValueError,
+        SQLAlchemyError,
+    ) as error:
+        oauth_session.rollback()
+        flash(f"Database backup upload failed: {error}", "error")
+    else:
+        flash(
+            "Per-user database backup saved to Google Drive "
+            f"({counts.get('transactions', 0)} transactions).",
+            "success",
+        )
+    finally:
+        oauth_session.close()
+    return redirect(url_for("settings.settings", tab="drive"))
+
+
+@settings_bp.route("/settings/backup/database/restore", methods=["POST"])
+@login_required
+def restore_database_from_drive():
+    """Replace the signed-in user's finance data with a selected Drive snapshot."""
+    if not _valid_settings_csrf_token():
+        flash("Restore request could not be verified. Reload and try again.", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    configured, reason = google_drive_service.is_token_encryption_configured()
+    if not configured:
+        flash(f"Restore unavailable: {reason}", "error")
+        return redirect(url_for("settings.settings", tab="drive"))
+
+    from cryptography.fernet import InvalidToken
+    from google.auth.exceptions import GoogleAuthError
+    from googleapiclient.errors import HttpError
+    from httplib2 import HttpLib2Error
+    from requests.exceptions import RequestException
+
+    session = DatabaseRepository().get_session()
+    try:
+        user = session.get(User, current_user.id)
+        if (
+            user is None
+            or not user.drive_oauth_credentials
+            or not user.drive_oauth_email
+        ):
+            flash("Link Google Drive before restoring a database backup.", "error")
+            return redirect(url_for("settings.settings", tab="drive"))
+
+        file_id = request.form.get("file_id", "")
+        filename, content = google_drive_service.download_database_backup(user, file_id)
+        with tempfile.TemporaryDirectory(prefix="finance-tracker-db-restore-") as directory:
+            backup_path = Path(directory) / filename
+            backup_path.write_bytes(content)
+            counts = backup_service.import_user_sqlite_backup(
+                session, current_user.id, backup_path
+            )
+        session.commit()
+    except HttpError as error:
+        session.rollback()
+        if google_drive_service.is_drive_api_disabled(error):
+            flash(_DRIVE_API_DISABLED_MESSAGE, "error")
+        elif getattr(error.resp, "status", None) == 403:
+            flash("Re-link Google Drive and approve access to app-created files.", "error")
+        else:
+            flash(f"Could not download the selected backup ({type(error).__name__}).", "error")
+    except InvalidToken:
+        session.rollback()
+        flash("The saved Google Drive token cannot be decrypted. Link Drive again.", "error")
+    except (
+        GoogleAuthError,
+        HttpLib2Error,
+        RequestException,
+        OSError,
+        ValueError,
+        SQLAlchemyError,
+    ) as error:
+        session.rollback()
+        flash(f"Database restore failed: {error}", "error")
+    else:
+        flash(
+            f"Database restored from {filename}: {counts['transactions']} transactions, "
+            f"{counts['accounts']} accounts, and {counts['categories']} categories.",
+            "success",
+        )
+    finally:
+        session.close()
+    return redirect(url_for("settings.settings", tab="drive"))
 
 
 @settings_bp.route("/settings/restore", methods=["POST"])

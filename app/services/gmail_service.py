@@ -13,10 +13,11 @@ report the reason instead of raising.
 """
 import base64
 import email.parser
+import json
 import os
 import re
 
-from datetime import date, timedelta
+from datetime import date, datetime
 
 from app.config import settings
 
@@ -54,6 +55,13 @@ def is_configured():
             "No Google credentials configured. Set GOOGLE_SERVICE_ACCOUNT_FILE "
             "or GOOGLE_OAUTH_CLIENT_SECRET_FILE."
         )
+    if mode == "GOOGLE_OAUTH_CLIENT_SECRET_FILE" and not os.path.isfile(
+        os.path.join("data", "gmail_token.json")
+    ):
+        return False, (
+            "The server-level Gmail OAuth token is missing. Existing Gmail sync needs "
+            "data/gmail_token.json; the per-user backup connection is separate."
+        )
     return True, f"Configured via {mode}."
 
 
@@ -65,8 +73,11 @@ def _get_service():
     if mode == "GOOGLE_SERVICE_ACCOUNT_FILE":
         from google.oauth2 import service_account
 
-        scope = "https://www.googleapis.com/auth/gmail.readonly"
-        creds = service_account.Credentials.from_service_account_file(path, scopes=[scope])
+        scopes = [
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.send",
+        ]
+        creds = service_account.Credentials.from_service_account_file(path, scopes=scopes)
         return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
     import google.oauth2.credentials as oauth_credentials
@@ -160,8 +171,9 @@ def _recent_statements_query(days_back):
 
 
 def _parse_mime_message(raw):
-    payload = base64.urlsafe_b64decode(raw.encode("utf-8"))
-    return email.parser.Parser().parsebytes(payload)
+    encoded = raw.encode("utf-8")
+    payload = base64.urlsafe_b64decode(encoded + b"=" * (-len(encoded) % 4))
+    return email.parser.BytesParser().parsebytes(payload)
 
 
 def _extract_attachments(message, extensions=STATEMENT_EXTENSIONS):

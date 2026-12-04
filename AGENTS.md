@@ -1,3 +1,14 @@
+# Project Instructions: FinanceManager
+
+## Environment & Commands
+- Repo path: `/mnt/sda_storage/projects/FinanceManager`
+- Always use the `./venv` virtual environment (never `.venv`) to match `Makefile`.
+- Production entrypoint: `make prod` (`venv/bin/python run.py --env prod`).
+
+## Second-Brain Memory Protocol (Hindsight + Obsidian)
+- **At session start:** Use the `hindsight` MCP tools to recall `FinanceManager` status and constraints. - Read `02-Projects/FinanceManager.md` via `obsidian-vault` when architectural context or runbooks are needed.
+- **At task completion:** Retain a concise summary in `hindsight` (what changed, updated commands/gotchas, next concrete step). Update `02-Projects/FinanceManager.md` in `obsidian-vault` ONLY if architecture, setup commands, or sprint backlog items changed.
+
 # FinanceManager Handoff Package
 
 ## Executive summary

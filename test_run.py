@@ -5,6 +5,7 @@ import unittest
 from run import app
 
 from app.database import Base, engine, ensure_user_columns
+from app.config import settings
 from app.models import Account, Category, Member, Onboarding, Transaction, User
 from app.repository import DatabaseRepository
 
@@ -79,6 +80,31 @@ class TestRunApp(BaseTestCase):
     def tearDown(self):
         self.app.config['TESTING'] = False
 
+    def test_flask_uses_configured_secret_key(self):
+        self.assertEqual(self.app.config["SECRET_KEY"], settings.SECRET_KEY)
+
+    def test_existing_users_table_gets_drive_oauth_columns(self):
+        from sqlalchemy import create_engine, text
+
+        target_engine = create_engine("sqlite://")
+        try:
+            with target_engine.begin() as connection:
+                connection.execute(
+                    text("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+                )
+            ensure_user_columns(target_engine)
+            with target_engine.connect() as connection:
+                columns = {
+                    row[1]
+                    for row in connection.execute(text("PRAGMA table_info(users)"))
+                }
+            self.assertIn("gmail_oauth_email", columns)
+            self.assertIn("gmail_oauth_credentials", columns)
+            self.assertIn("drive_oauth_email", columns)
+            self.assertIn("drive_oauth_credentials", columns)
+        finally:
+            target_engine.dispose()
+
     def test_index_route(self):
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)
@@ -105,6 +131,23 @@ class TestPageRendering(LoggedInTestCase):
         response = self.client.get("/accounts")
         self.assertEqual(response.status_code, 302)
         self.assertIn("/settings", response.headers.get("Location", ""))
+
+    def test_transactions_pagination_controls_render_at_both_ends(self):
+        body = self.client.get("/transactions").get_data(as_text=True)
+        self.assertIn('<header class="transactions-page-header">', body)
+        self.assertIn('data-table-pagination="top"', body)
+        self.assertIn('data-table-pagination="bottom"', body)
+        self.assertIn('id="transactions-page-size-top"', body)
+        self.assertIn('id="transactions-page-size-bottom"', body)
+
+    def test_dashboard_and_transactions_tabs_are_scoped_to_current_user(self):
+        dashboard_body = self.client.get("/dashboard").get_data(as_text=True)
+        transactions_body = self.client.get("/transactions").get_data(as_text=True)
+
+        self.assertIn(f'data-tab-user="{self.user_id}"', dashboard_body)
+        self.assertIn(f'data-tab-user="{self.user_id}"', transactions_body)
+        self.assertIn('data-dash-tab="insights"', dashboard_body)
+        self.assertIn('data-transaction-tab="view"', transactions_body)
 
 
 class TestProfileSettings(LoggedInTestCase):
@@ -287,7 +330,7 @@ class TestCategorization(LoggedInTestCase):
 
 
 class TestGmailSync(LoggedInTestCase):
-    """Smoke tests for the Gmail sync settings flow (no live credentials)."""
+    """Smoke tests for Drive backups and separate legacy Gmail integration."""
 
     def setUp(self):
         super().setUp()
@@ -303,10 +346,348 @@ class TestGmailSync(LoggedInTestCase):
         finally:
             session.close()
 
-    def test_gmail_tab_renders(self):
-        body = self.client.get("/settings?tab=gmail").get_data(as_text=True)
-        self.assertIn("Gmail Sync", body)
-        self.assertIn("not configured", body)
+    def test_service_account_includes_gmail_send_scope(self):
+        from unittest.mock import patch
+
+        from app.services import gmail_service
+
+        with patch.object(
+            gmail_service,
+            "_load_creds_file",
+            return_value=("GOOGLE_SERVICE_ACCOUNT_FILE", "unused.json"),
+        ), patch(
+            "google.oauth2.service_account.Credentials.from_service_account_file"
+        ) as load_credentials, patch(
+            "googleapiclient.discovery.build"
+        ):
+            gmail_service._get_service()
+
+        scopes = load_credentials.call_args.kwargs["scopes"]
+        self.assertIn("https://www.googleapis.com/auth/gmail.readonly", scopes)
+        self.assertIn("https://www.googleapis.com/auth/gmail.send", scopes)
+
+    def test_lists_newest_dated_drive_database_backups(self):
+        from unittest.mock import MagicMock, patch
+
+        from app.services import google_drive_service
+
+        service = MagicMock()
+        files = service.files.return_value
+        files.list.return_value.execute.return_value = {
+            "files": [
+                {
+                    "id": "older",
+                    "name": "finance-manager-user-backup-20261202-120000.db",
+                    "mimeType": "application/vnd.sqlite3",
+                },
+                {
+                    "id": "newer",
+                    "name": "finance-manager-user-backup-20261203-120000-123456.db",
+                    "mimeType": "application/vnd.sqlite3",
+                },
+            ]
+        }
+        with patch.object(
+            google_drive_service, "_get_drive_service", return_value=service
+        ), patch.object(
+            google_drive_service, "_find_backup_folder", return_value="folder-id"
+        ):
+            backups = google_drive_service.list_database_backups(object(), limit=100)
+
+        self.assertEqual([backup["id"] for backup in backups], ["newer", "older"])
+        self.assertEqual(files.list.call_args.kwargs["pageSize"], 100)
+
+    def test_downloads_selected_drive_database_backup(self):
+        from unittest.mock import MagicMock, patch
+
+        from app.services import google_drive_service
+
+        filename = "finance-manager-user-backup-20261203-120000-123456.db"
+        expected_content = b"SQLite snapshot contents"
+        service = MagicMock()
+        service.files.return_value.get.return_value.execute.return_value = {
+            "name": filename,
+            "mimeType": "application/vnd.sqlite3",
+            "size": str(len(expected_content)),
+            "parents": ["folder-id"],
+            "trashed": False,
+        }
+        downloader = MagicMock()
+        downloader.next_chunk.side_effect = [(None, True)]
+
+        with patch.object(
+            google_drive_service, "_get_drive_service", return_value=service
+        ), patch.object(
+            google_drive_service, "_find_backup_folder", return_value="folder-id"
+        ), patch(
+            "googleapiclient.http.MediaIoBaseDownload"
+        ) as create_downloader:
+            def write_download(output, _request):
+                output.write(expected_content)
+                return downloader
+
+            create_downloader.side_effect = write_download
+            downloaded_filename, content = google_drive_service.download_database_backup(
+                object(), "valid-file-id"
+            )
+
+        self.assertEqual(downloaded_filename, filename)
+        self.assertEqual(content, expected_content)
+
+    def test_drive_download_rejects_non_backup_file_ids(self):
+        from unittest.mock import patch
+
+        from app.services import google_drive_service
+
+        with patch.object(
+            google_drive_service, "_get_drive_service"
+        ) as get_service:
+            with self.assertRaises(ValueError):
+                google_drive_service.download_database_backup(object(), "../not-an-id")
+        get_service.assert_not_called()
+
+    def test_drive_oauth_requests_only_drive_file_scope(self):
+        from app.services.google_drive_service import DRIVE_OAUTH_SCOPES
+
+        self.assertEqual(
+            DRIVE_OAUTH_SCOPES,
+            (
+                "openid",
+                "https://www.googleapis.com/auth/userinfo.email",
+                "https://www.googleapis.com/auth/drive.file",
+            ),
+        )
+
+    def test_drive_oauth_flow_receives_saved_pkce_verifier(self):
+        from unittest.mock import MagicMock, patch
+
+        from app.services import google_drive_service
+
+        with patch(
+            "google_auth_oauthlib.flow.Flow.from_client_secrets_file",
+            return_value=MagicMock(),
+        ) as create_flow:
+            google_drive_service.create_google_drive_oauth_flow(
+                "http://127.0.0.1:5000/settings/drive/oauth/callback",
+                state="saved-state",
+                code_verifier="saved-code-verifier",
+            )
+
+        self.assertEqual(
+            create_flow.call_args.kwargs["code_verifier"], "saved-code-verifier"
+        )
+
+    def test_drive_api_disabled_error_is_recognized(self):
+        import json
+        from types import SimpleNamespace
+
+        from app.services import google_drive_service
+
+        error = SimpleNamespace(
+            content=json.dumps(
+                {
+                    "error": {
+                        "errors": [{"reason": "accessNotConfigured"}],
+                    }
+                }
+            ).encode("utf-8")
+        )
+        other_error = SimpleNamespace(content=b'{"error":{"errors":[]}}')
+
+        self.assertTrue(google_drive_service.is_drive_api_disabled(error))
+        self.assertFalse(google_drive_service.is_drive_api_disabled(other_error))
+
+    def test_uploads_database_archive_to_app_backup_folder(self):
+        from unittest.mock import MagicMock, patch
+
+        from app.services import google_drive_service
+
+        service = MagicMock()
+        service.files.return_value.create.return_value.execute.return_value = {
+            "id": "uploaded-file"
+        }
+        filename = "finance-manager-user-backup-20261203-120000-123456.db"
+        content = b"SQLite snapshot"
+        with patch.object(
+            google_drive_service, "_get_drive_service", return_value=service
+        ), patch.object(
+            google_drive_service, "_get_or_create_backup_folder", return_value="folder-id"
+        ), patch("googleapiclient.http.MediaIoBaseUpload") as create_upload:
+            result = google_drive_service.upload_database_backup(
+                object(), filename, content
+            )
+
+        self.assertEqual(result["id"], "uploaded-file")
+        create_upload.assert_called_once()
+        self.assertEqual(
+            service.files.return_value.create.call_args.kwargs["body"]["parents"],
+            ["folder-id"],
+        )
+
+    def test_oauth_client_secret_alone_does_not_enable_legacy_gmail_sync(self):
+        from unittest.mock import patch
+
+        from app.services import gmail_service
+
+        with patch.object(
+            gmail_service,
+            "_load_creds_file",
+            return_value=("GOOGLE_OAUTH_CLIENT_SECRET_FILE", "client-secret.json"),
+        ), patch("app.services.gmail_service.os.path.isfile", return_value=False):
+            configured, reason = gmail_service.is_configured()
+
+        self.assertFalse(configured)
+        self.assertIn("data/gmail_token.json", reason)
+
+    def test_drive_oauth_connect_requests_only_explicit_drive_scopes(self):
+        from unittest.mock import MagicMock, patch
+
+        self.client.get("/settings?tab=drive")
+        with self.client.session_transaction() as browser_session:
+            csrf_token = browser_session["settings_csrf_token"]
+
+        flow = MagicMock()
+        flow.authorization_url.return_value = (
+            "https://accounts.google.com/o/oauth2/auth",
+            "state-for-test",
+        )
+        flow.code_verifier = "test-pkce-code-verifier"
+        with patch(
+            "views.settings_view.google_drive_service.is_oauth_client_configured",
+            return_value=(True, "ready"),
+        ), patch(
+            "views.settings_view.google_drive_service.create_google_drive_oauth_flow",
+            return_value=flow,
+        ) as create_flow:
+            response = self.client.post(
+                "/settings/drive/oauth/connect",
+                data={"csrf_token": csrf_token},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            "https://accounts.google.com/o/oauth2/auth",
+        )
+        self.assertTrue(
+            create_flow.call_args.args[0].endswith("/settings/drive/oauth/callback")
+        )
+        flow.authorization_url.assert_called_once_with(
+            access_type="offline",
+            prompt="consent",
+            include_granted_scopes="false",
+        )
+        with self.client.session_transaction() as browser_session:
+            self.assertEqual(browser_session["drive_oauth_state"], "state-for-test")
+            self.assertEqual(browser_session["drive_oauth_user_id"], self.user_id)
+            encrypted_verifier = browser_session["drive_oauth_code_verifier"]
+            self.assertNotEqual(encrypted_verifier, flow.code_verifier)
+
+        from app.services import google_drive_service
+
+        self.assertEqual(
+            google_drive_service.decrypt_drive_oauth_code_verifier(encrypted_verifier),
+            flow.code_verifier,
+        )
+
+    def test_drive_oauth_connect_requires_csrf_token(self):
+        from unittest.mock import patch
+
+        with patch(
+            "views.settings_view.google_drive_service.is_oauth_client_configured",
+            return_value=(True, "ready"),
+        ), patch(
+            "views.settings_view.google_drive_service.create_google_drive_oauth_flow"
+        ) as create_flow:
+            response = self.client.post(
+                "/settings/drive/oauth/connect",
+                follow_redirects=True,
+            )
+
+        self.assertIn(
+            "Google Drive connection could not be verified",
+            response.get_data(as_text=True),
+        )
+        create_flow.assert_not_called()
+
+    def test_drive_oauth_callback_rejects_state_mismatch(self):
+        body = self.client.get(
+            "/settings/drive/oauth/callback?state=unexpected",
+            follow_redirects=True,
+        )
+        self.assertIn(
+            "Google Drive authorization could not be verified",
+            body.get_data(as_text=True),
+        )
+
+    def test_drive_oauth_callback_saves_credentials_and_clears_old_gmail_token(self):
+        from unittest.mock import MagicMock, patch
+
+        credentials = MagicMock()
+        credentials.refresh_token = "test-refresh-token"
+        flow = MagicMock()
+        flow.credentials = credentials
+        flow.client_config = {"client_id": "test-client"}
+        redirect_uri = "http://localhost/settings/drive/oauth/callback"
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            user.gmail_oauth_email = "old-gmail@example.com"
+            user.gmail_oauth_credentials = "old-encrypted-token"
+            session.commit()
+        finally:
+            session.close()
+        with self.client.session_transaction() as browser_session:
+            browser_session["drive_oauth_state"] = "valid-state"
+            browser_session["drive_oauth_redirect_uri"] = redirect_uri
+            browser_session["drive_oauth_user_id"] = self.user_id
+            from app.services import google_drive_service
+
+            browser_session["drive_oauth_code_verifier"] = (
+                google_drive_service.encrypt_drive_oauth_code_verifier(
+                    "test-pkce-code-verifier"
+                )
+            )
+
+        with patch(
+            "views.settings_view.google_drive_service.create_google_drive_oauth_flow",
+            return_value=flow,
+        ) as create_flow, patch(
+            "views.settings_view.google_drive_service.verify_google_account_email",
+            return_value="drive-user@example.com",
+        ), patch(
+            "views.settings_view.google_drive_service.encrypt_drive_oauth_credentials",
+            return_value="encrypted-drive-token",
+        ):
+            response = self.client.get(
+                "/settings/drive/oauth/callback?state=valid-state&code=sample"
+            )
+
+        self.assertEqual(response.status_code, 302)
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            self.assertEqual(user.drive_oauth_email, "drive-user@example.com")
+            self.assertEqual(user.drive_oauth_credentials, "encrypted-drive-token")
+            self.assertIsNone(user.gmail_oauth_email)
+            self.assertIsNone(user.gmail_oauth_credentials)
+        finally:
+            session.close()
+        flow.fetch_token.assert_called_once()
+        self.assertEqual(
+            create_flow.call_args.kwargs["code_verifier"],
+            "test-pkce-code-verifier",
+        )
+
+    def test_drive_tab_renders(self):
+        body = self.client.get("/settings?tab=drive").get_data(as_text=True)
+        self.assertIn("Google Drive backups", body)
+        self.assertIn("1. Link Google Drive", body)
+        self.assertIn("2. Back up current user's database", body)
+        self.assertIn("3. Restore current user's database", body)
+        self.assertIn("Gmail is not accessed", body)
+        self.assertNotIn("Download &amp; import statements", body)
+        self.assertNotIn("Send test email", body)
 
     def test_save_gmail_address(self):
         address = f"{self.username}@example.com"
@@ -316,6 +697,34 @@ class TestGmailSync(LoggedInTestCase):
         try:
             user = session.get(User, self.user_id)
             self.assertEqual(user.gmail_address, address)
+        finally:
+            session.close()
+
+    def test_gmail_address_cannot_change_while_oauth_account_is_connected(self):
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            user.gmail_address = "connected@example.com"
+            user.gmail_oauth_email = "connected@example.com"
+            user.gmail_oauth_credentials = "encrypted-token"
+            session.commit()
+        finally:
+            session.close()
+
+        response = self.client.post(
+            "/settings/gmail",
+            data={"gmail_address": "different@example.com"},
+            follow_redirects=True,
+        )
+        self.assertIn(
+            "Disconnect the linked Gmail account before changing its address.",
+            response.get_data(as_text=True),
+        )
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            self.assertEqual(user.gmail_address, "connected@example.com")
+            self.assertEqual(user.gmail_oauth_credentials, "encrypted-token")
         finally:
             session.close()
 
@@ -343,7 +752,7 @@ class TestGmailSync(LoggedInTestCase):
 
 
 class TestDisplayConventions(LoggedInTestCase):
-    """Amounts render with comma grouping; views start on the previous month."""
+    """Amounts render consistently, and obsolete Gmail import controls stay hidden."""
 
     def setUp(self):
         super().setUp()
@@ -351,8 +760,10 @@ class TestDisplayConventions(LoggedInTestCase):
 
         today = date.today()
         self.cur_month = today.strftime("%Y-%m")
+        self.cur_month_label = today.strftime("%B %Y")
         prev_day = today.replace(day=1) - timedelta(days=1)
         self.prev_month = prev_day.strftime("%Y-%m")
+        self.prev_month_label = prev_day.strftime("%B %Y")
 
         session = DatabaseRepository().get_session()
         try:
@@ -390,9 +801,29 @@ class TestDisplayConventions(LoggedInTestCase):
         body = self.client.get("/dashboard").get_data(as_text=True)
         self.assertIn(f'value="{self.prev_month}"', body)
 
-    def test_gmail_fetch_defaults_to_previous_month(self):
+    def test_month_filters_submit_on_change_with_fallback_buttons(self):
+        dashboard_body = self.client.get("/dashboard").get_data(as_text=True)
+        transactions_body = self.client.get("/transactions").get_data(as_text=True)
+
+        self.assertIn('id="dashboard-month" name="month" data-submit-on-change', dashboard_body)
+        self.assertIn("data-submit-on-change", dashboard_body)
+        self.assertIn('id="transactions-month" name="month" data-submit-on-change', transactions_body)
+        self.assertIn("data-submit-on-change", transactions_body)
+        self.assertIn(">View month</button>", dashboard_body)
+        self.assertIn(">View month</button>", transactions_body)
+        for month in (self.prev_month, self.cur_month):
+            with self.subTest(month=month):
+                self.assertIn(f'<option value="{month}"', dashboard_body)
+                self.assertIn(f'<option value="{month}"', transactions_body)
+        for label in (self.prev_month_label, self.cur_month_label):
+            with self.subTest(label=label):
+                self.assertIn(f">{label}</option>", dashboard_body)
+                self.assertIn(f">{label}</option>", transactions_body)
+
+    def test_gmail_settings_no_longer_exposes_statement_import(self):
         body = self.client.get("/settings?tab=gmail").get_data(as_text=True)
-        self.assertIn(f'value="{self.prev_month}"', body)
+        self.assertNotIn('id="gmail-month"', body)
+        self.assertNotIn('action="/settings/gmail/fetch"', body)
 
 
 class TestFinGrid(LoggedInTestCase):
@@ -652,6 +1083,11 @@ class TestOnboardingFlow(LoggedInTestCase):
 
 
 class TestBackupRestore(LoggedInTestCase):
+    def _csrf_token(self):
+        self.client.get("/settings?tab=drive")
+        with self.client.session_transaction() as browser_session:
+            return browser_session["settings_csrf_token"]
+
     def _seed(self, session):
         from datetime import date
 
@@ -727,12 +1163,399 @@ class TestBackupRestore(LoggedInTestCase):
         finally:
             session.close()
 
-    def test_settings_gmail_tab_has_backup_and_restore(self):
-        body = self.client.get("/settings?tab=gmail").get_data(as_text=True)
-        self.assertIn('action="/settings/backup"', body)
-        self.assertIn('action="/settings/restore"', body)
-        self.assertIn("Back up my data to Gmail", body)
-        self.assertIn("Restore latest backup from Gmail", body)
+    def test_settings_drive_tab_has_backup_and_restore(self):
+        from unittest.mock import patch
+
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "restore-point@example.com"
+            user.drive_oauth_credentials = "encrypted-token"
+            session.commit()
+        finally:
+            session.close()
+
+        with patch(
+            "views.settings_view.google_drive_service.is_oauth_client_configured",
+            return_value=(True, "Configured for test"),
+        ), patch(
+            "views.settings_view.google_drive_service.list_database_backups",
+            return_value=[{"id": "file-id", "date": "2026-12-03 12:00:00"}],
+        ):
+            body = self.client.get("/settings?tab=drive").get_data(as_text=True)
+        self.assertIn('action="/settings/backup/database"', body)
+        self.assertIn('action="/settings/backup/database/restore"', body)
+        self.assertIn('action="/settings/drive/oauth/connect"', body)
+        self.assertIn("Link Google Drive", body)
+        self.assertIn("Back up database", body)
+        self.assertIn("Restore selected backup", body)
+        self.assertIn("2026-12-03 12:00:00", body)
+        self.assertIn("older Drive files are left untouched", body)
+        self.assertIn("keeps the login and Drive link", body)
+        self.assertNotIn('action="/settings/backup"', body)
+        self.assertNotIn('action="/settings/restore"', body)
+        self.assertNotIn("Download &amp; import statements", body)
+        self.assertNotIn("Send test email", body)
+
+    def test_other_settings_tabs_do_not_fetch_drive_backups(self):
+        from unittest.mock import patch
+
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "restore-point@example.com"
+            user.drive_oauth_credentials = "encrypted-token"
+            session.commit()
+        finally:
+            session.close()
+
+        with patch(
+            "views.settings_view.google_drive_service.list_database_backups"
+        ) as list_backups:
+            response = self.client.get("/settings?tab=members")
+
+        self.assertEqual(response.status_code, 200)
+        list_backups.assert_not_called()
+
+    def test_database_backup_and_restore_require_csrf_tokens(self):
+        backup_response = self.client.post(
+            "/settings/backup/database", follow_redirects=True
+        )
+        self.assertIn(
+            "Backup request could not be verified",
+            backup_response.get_data(as_text=True),
+        )
+
+        restore_response = self.client.post(
+            "/settings/backup/database/restore", follow_redirects=True
+        )
+        self.assertIn(
+            "Restore request could not be verified",
+            restore_response.get_data(as_text=True),
+        )
+
+    def test_database_backup_requires_drive_link(self):
+        from unittest.mock import patch
+
+        with patch(
+            "views.settings_view.google_drive_service.is_token_encryption_configured",
+            return_value=(True, "Configured for test"),
+        ):
+            response = self.client.post(
+                "/settings/backup/database",
+                data={"csrf_token": self._csrf_token()},
+                follow_redirects=True,
+            )
+        self.assertIn(
+            "Link Google Drive before creating a database backup.",
+            response.get_data(as_text=True),
+        )
+
+    def test_database_backup_reports_drive_api_disabled_clearly(self):
+        from unittest.mock import patch
+
+        from googleapiclient.errors import HttpError
+        from httplib2 import Response
+
+        csrf_token = self._csrf_token()
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "drive-user@example.com"
+            user.drive_oauth_credentials = "encrypted-token"
+            session.commit()
+        finally:
+            session.close()
+
+        error = HttpError(
+            Response({"status": 403, "reason": "Forbidden"}),
+            b'{"error":{"errors":[{"reason":"accessNotConfigured"}]}}',
+        )
+        with patch(
+            "views.settings_view.google_drive_service.is_token_encryption_configured",
+            return_value=(True, "ready"),
+        ), patch(
+            "views.settings_view.google_drive_service.upload_database_backup",
+            side_effect=error,
+        ):
+            response = self.client.post(
+                "/settings/backup/database",
+                data={"csrf_token": csrf_token},
+                follow_redirects=True,
+            )
+
+        body = response.get_data(as_text=True)
+        self.assertIn("Google Drive API is disabled", body)
+        self.assertIn("Enable it in Google Cloud Console", body)
+        self.assertNotIn("<HttpError", body)
+
+    def test_database_backup_rejects_files_over_drive_upload_limit(self):
+        from unittest.mock import patch
+
+        csrf_token = self._csrf_token()
+        session = DatabaseRepository().get_session()
+        try:
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "smoke-limit@example.com"
+            user.drive_oauth_credentials = "encrypted-test-token"
+            session.commit()
+        finally:
+            session.close()
+
+        with patch(
+            "views.settings_view.google_drive_service.is_token_encryption_configured",
+            return_value=(True, "Configured for test"),
+        ), patch(
+            "views.settings_view.google_drive_service.MAX_DATABASE_BACKUP_BYTES", 1
+        ), patch(
+            "views.settings_view.google_drive_service.upload_database_backup"
+        ) as upload_backup:
+            response = self.client.post(
+                "/settings/backup/database",
+                data={"csrf_token": csrf_token},
+                follow_redirects=True,
+            )
+
+        self.assertIn("No backup was uploaded.", response.get_data(as_text=True))
+        upload_backup.assert_not_called()
+
+    def test_database_backup_uploads_credential_free_per_user_sqlite_file(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from datetime import date
+
+        csrf_token = self._csrf_token()
+        other_user_id = None
+        session = DatabaseRepository().get_session()
+        try:
+            self._seed(session)
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "drive-backup@example.com"
+            user.drive_oauth_credentials = "encrypted-test-token"
+            other_user = User(
+                username=f"other_{uuid.uuid4().hex[:8]}",
+                email=f"other_{uuid.uuid4().hex[:8]}@example.com",
+                hashed_password="other-user-secret-hash",
+            )
+            session.add(other_user)
+            session.flush()
+            other_user_id = other_user.id
+            session.add(
+                Transaction(
+                    date=date(2026, 8, 15),
+                    member="OTHER",
+                    account="Other Account",
+                    account_type="Savings",
+                    description="Other user's private record",
+                    type="Expenditure",
+                    amount=-99.0,
+                    category="Private",
+                    subcategory="Private",
+                    fill_type="Manual",
+                    comments="",
+                    user_id=other_user_id,
+                )
+            )
+            session.commit()
+        finally:
+            session.close()
+
+        try:
+            with patch(
+                "views.settings_view.google_drive_service.is_token_encryption_configured",
+                return_value=(True, "Configured for test"),
+            ), patch(
+                "views.settings_view.google_drive_service.upload_database_backup"
+            ) as upload_backup:
+                response = self.client.post(
+                    "/settings/backup/database",
+                    data={"csrf_token": csrf_token},
+                    follow_redirects=True,
+                )
+
+            self.assertIn("Per-user database backup saved to Google Drive", response.get_data(as_text=True))
+            upload_backup.assert_called_once()
+            call = upload_backup.call_args
+            self.assertEqual(call.args[0].drive_oauth_email, "drive-backup@example.com")
+            self.assertTrue(call.args[1].endswith(".db"))
+            self.assertIsInstance(call.args[2], bytes)
+
+            with tempfile.TemporaryDirectory() as directory:
+                archive_path = Path(directory) / call.args[1]
+                archive_path.write_bytes(call.args[2])
+                connection = sqlite3.connect(archive_path)
+                try:
+                    users = connection.execute(
+                        "SELECT id, username, email, hashed_password, gmail_address, "
+                        "last_gmail_sync_at, gmail_oauth_email, gmail_oauth_credentials, "
+                        "drive_oauth_email, drive_oauth_credentials FROM users"
+                    ).fetchall()
+                    self.assertEqual(
+                        users,
+                        [(self.user_id, None, None, None, None, None, None, None, None, None)],
+                    )
+                    transactions = connection.execute(
+                        "SELECT user_id, description FROM transactions"
+                    ).fetchall()
+                    self.assertEqual(
+                        transactions,
+                        [(self.user_id, "Petrol")],
+                    )
+                finally:
+                    connection.close()
+        finally:
+            if other_user_id is not None:
+                cleanup_test_user(other_user_id)
+
+    def test_sqlite_restore_replaces_only_current_user_finance_data(self):
+        import tempfile
+        from pathlib import Path
+
+        from app.services import backup_service
+
+        other_user_id = None
+        session = DatabaseRepository().get_session()
+        try:
+            self._seed(session)
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "restore@example.com"
+            user.drive_oauth_credentials = "encrypted-drive-token"
+            other_user = User(
+                username=f"other_{uuid.uuid4().hex[:8]}",
+                email=f"other_{uuid.uuid4().hex[:8]}@example.com",
+                hashed_password="other-user-secret-hash",
+            )
+            session.add(other_user)
+            session.flush()
+            other_user_id = other_user.id
+            session.add(
+                Transaction(
+                    description="Other user's unchanged row",
+                    type="Expenditure",
+                    amount=-1,
+                    category="Private",
+                    subcategory="Private",
+                    fill_type="Manual",
+                    user_id=other_user_id,
+                )
+            )
+            session.commit()
+
+            with tempfile.TemporaryDirectory() as directory:
+                backup_path = Path(directory) / "snapshot.db"
+                backup_service.export_user_sqlite_backup(
+                    session, self.user_id, backup_path
+                )
+                transaction = (
+                    session.query(Transaction).filter_by(user_id=self.user_id).first()
+                )
+                transaction.description = "Changed after backup"
+                session.commit()
+
+                counts = backup_service.import_user_sqlite_backup(
+                    session, self.user_id, backup_path
+                )
+                session.commit()
+
+            self.assertEqual(counts["transactions"], 1)
+            restored = (
+                session.query(Transaction).filter_by(user_id=self.user_id).first()
+            )
+            self.assertEqual(restored.description, "Petrol")
+            restored_user = session.get(User, self.user_id)
+            self.assertEqual(restored_user.username, self.username)
+            self.assertEqual(
+                restored_user.drive_oauth_credentials, "encrypted-drive-token"
+            )
+            other_row = (
+                session.query(Transaction).filter_by(user_id=other_user_id).first()
+            )
+            self.assertEqual(other_row.description, "Other user's unchanged row")
+        finally:
+            session.close()
+            if other_user_id is not None:
+                cleanup_test_user(other_user_id)
+
+    def test_sqlite_restore_rejects_invalid_file_without_changing_user_data(self):
+        import tempfile
+        from pathlib import Path
+
+        from app.services import backup_service
+
+        session = DatabaseRepository().get_session()
+        try:
+            self._seed(session)
+            with tempfile.TemporaryDirectory() as directory:
+                invalid_path = Path(directory) / "not-a-backup.db"
+                invalid_path.write_text("not a sqlite database", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    backup_service.import_user_sqlite_backup(
+                        session, self.user_id, invalid_path
+                    )
+
+            transaction = (
+                session.query(Transaction).filter_by(user_id=self.user_id).first()
+            )
+            self.assertEqual(transaction.description, "Petrol")
+        finally:
+            session.close()
+
+    def test_restore_route_uses_the_selected_drive_file(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.services import backup_service
+
+        csrf_token = self._csrf_token()
+        session = DatabaseRepository().get_session()
+        try:
+            self._seed(session)
+            user = session.get(User, self.user_id)
+            user.drive_oauth_email = "restore@example.com"
+            user.drive_oauth_credentials = "encrypted-drive-token"
+            session.commit()
+
+            with tempfile.TemporaryDirectory() as directory:
+                backup_path = Path(directory) / "snapshot.db"
+                backup_service.export_user_sqlite_backup(
+                    session, self.user_id, backup_path
+                )
+                backup_content = backup_path.read_bytes()
+                transaction = (
+                    session.query(Transaction).filter_by(user_id=self.user_id).first()
+                )
+                transaction.description = "Changed after backup"
+                session.commit()
+        finally:
+            session.close()
+
+        with patch(
+            "views.settings_view.google_drive_service.is_token_encryption_configured",
+            return_value=(True, "ready"),
+        ), patch(
+            "views.settings_view.google_drive_service.download_database_backup",
+            return_value=("finance-manager-user-backup-20261203-120000.db", backup_content),
+        ) as download:
+            response = self.client.post(
+                "/settings/backup/database/restore",
+                data={"csrf_token": csrf_token, "file_id": "selected-file"},
+                follow_redirects=True,
+            )
+
+        self.assertIn("Database restored from", response.get_data(as_text=True))
+        download.assert_called_once()
+        self.assertEqual(download.call_args.args[1], "selected-file")
+        session = DatabaseRepository().get_session()
+        try:
+            restored = (
+                session.query(Transaction).filter_by(user_id=self.user_id).first()
+            )
+            self.assertEqual(restored.description, "Petrol")
+        finally:
+            session.close()
 
     def test_backup_requires_gmail_address(self):
         response = self.client.post("/settings/backup", follow_redirects=True)
