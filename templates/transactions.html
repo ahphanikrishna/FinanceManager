@@ -114,11 +114,10 @@
             <div class="form-grid">
                 <div class="form-group">
                     <label for="manual-type">Type</label>
-                    <select id="manual-type" name="type" required>
-                        <option value="Expenditure">Expenditure</option>
-                        <option value="Income">Income</option>
-                        <option value="Investment">Investment</option>
-                        <option value="Transfer">Transfer</option>
+                    <select id="manual-type" name="type" data-transaction-type required>
+                        {% for transaction_type in transaction_types %}
+                        <option value="{{ transaction_type }}">{{ transaction_type }}</option>
+                        {% endfor %}
                     </select>
                 </div>
                 <div class="form-group">
@@ -142,16 +141,17 @@
             </div>
             <div class="form-group">
                 <label for="manual-category">Category</label>
-                <select id="manual-category" name="category">
+                <select id="manual-category" name="category" data-category-select>
                     <option value="Uncategorized">Uncategorized</option>
-                    {% for category in categories %}
-                    <option value="{{ category.Category }}">{{ category.Category }}</option>
-                    {% endfor %}
                 </select>
             </div>
             <div class="form-group">
                 <label for="manual-subcategory">Subcategory</label>
-                <input id="manual-subcategory" name="subcategory" value="Uncategorized">
+                <div class="subcategory-autocomplete">
+                    <input id="manual-subcategory" name="subcategory" value="Uncategorized" data-subcategory-input aria-autocomplete="list" aria-expanded="false" aria-controls="manual-subcategory-suggestions">
+                    <div id="manual-subcategory-suggestions" class="subcategory-suggestions" role="listbox" data-subcategory-suggestions hidden></div>
+                </div>
+                <p class="field-note">Type at least 3 characters to filter suggestions across all categories.</p>
             </div>
             <button class="btn btn-success" type="submit">Add transaction</button>
         </form>
@@ -192,7 +192,7 @@
             </thead>
             <tbody>
                 {% for tx in transactions %}
-                <tr data-date="{{ tx.date }}" data-member="{{ tx.member }}" data-account="{{ tx.account }}" data-description="{{ tx.description }} {{ tx.comments }}" data-type="{{ tx.type }}" data-category="{{ tx.category }}" data-subcategory="{{ tx.subcategory }}" data-fill-type="{{ tx.fill_type }}" data-amount="{{ '%.2f'|format(tx.amount) }}">
+                <tr data-transaction-id="{{ tx.id }}" data-edit-url="{{ url_for('transactions_view.update_transaction', transaction_id=tx.id) }}" data-date="{{ tx.date }}" data-member="{{ tx.member }}" data-account="{{ tx.account }}" data-account-type="{{ tx.account_type }}" data-description="{{ tx.description }} {{ tx.comments }}" data-transaction-description="{{ tx.description }}" data-comments="{{ tx.comments }}" data-type="{{ tx.type }}" data-category="{{ tx.category }}" data-subcategory="{{ tx.subcategory }}" data-fill-type="{{ tx.fill_type }}" data-amount="{{ '%.2f'|format(tx.amount) }}">
                     <td data-label="Date">{{ tx.date }}</td>
                     <td data-label="Member">{{ tx.member }}</td>
                     <td data-label="Account">{{ tx.account }}<small>{{ tx.account_type }}</small></td>
@@ -200,10 +200,6 @@
                         <div class="description-stack">
                             <span class="comments-value">{{ tx.comments or '—' }}</span>
                             <span class="description-text">{{ tx.description }}</span>
-                            <form class="column-form" action="{{ url_for('transactions_view.update_transaction', transaction_id=tx.id) }}" method="POST">
-                                <input type="hidden" name="month" value="{{ selected_month }}">
-                                <input type="text" name="comments" value="{{ tx.comments or '' }}" placeholder="Comment" aria-label="Comments for transaction {{ tx.id }}">
-                            </form>
                         </div>
                     </td>
                     <td data-label="Type">
@@ -216,39 +212,18 @@
                             {% endif %}
                         </span>
                     </td>
-                    <td data-label="Category">
-                        <form class="column-form" action="{{ url_for('transactions_view.update_transaction', transaction_id=tx.id) }}" method="POST">
-                            <input type="hidden" name="month" value="{{ selected_month }}">
-                            <select name="category" data-category-select required>
-                                {% if tx.category not in category_subcategories %}
-                                <option value="{{ tx.category }}" selected>{{ tx.category }}</option>
-                                {% endif %}
-                                {% for category_name in category_subcategories %}
-                                <option value="{{ category_name }}" {% if tx.category == category_name %}selected{% endif %}>{{ category_name }}</option>
-                                {% endfor %}
-                            </select>
-                        </form>
-                    </td>
-                    <td data-label="Subcategory">
-                        <form class="column-form" action="{{ url_for('transactions_view.update_transaction', transaction_id=tx.id) }}" method="POST">
-                            <input type="hidden" name="month" value="{{ selected_month }}">
-                            <select name="subcategory" data-subcategory-select required>
-                                <option value="{{ tx.subcategory }}" selected>{{ tx.subcategory }}</option>
-                            </select>
-                        </form>
-                    </td>
+                    <td data-label="Category">{{ tx.category }}</td>
+                    <td data-label="Subcategory">{{ tx.subcategory }}</td>
                     <td data-label="Fill type"><span class="fill-type-badge">{{ tx.fill_type }}</span></td>
                     <td class="amount" data-label="Amount">₹{{ tx.amount|inr }}</td>
                     <td data-label="Actions">
-                        <form class="row-action-form" action="{{ url_for('transactions_view.update_transaction', transaction_id=tx.id) }}" method="POST">
-                            <input type="hidden" name="month" value="{{ selected_month }}">
-                            <input type="hidden" name="category" value="{{ tx.category }}">
-                            <input type="hidden" name="subcategory" value="{{ tx.subcategory }}">
-                            <div class="action-buttons">
-                                <button class="icon-button btn-primary" type="submit" title="Update transaction" aria-label="Update transaction">✎</button>
-                                <button class="icon-button btn-danger" type="button" title="Delete transaction" aria-label="Delete transaction" onclick="this.closest('form').action='{{ url_for('transactions_view.delete_transaction', transaction_id=tx.id) }}'; this.closest('form').submit();">🗑</button>
-                            </div>
-                        </form>
+                        <div class="action-buttons">
+                            <button class="icon-button btn-primary" type="button" data-edit-transaction title="Edit transaction" aria-label="Edit transaction">✎</button>
+                            <form class="delete-form" action="{{ url_for('transactions_view.delete_transaction', transaction_id=tx.id) }}" method="POST">
+                                <input type="hidden" name="month" value="{{ selected_month }}">
+                                <button class="icon-button btn-danger" type="submit" title="Delete transaction" aria-label="Delete transaction">🗑</button>
+                            </form>
+                        </div>
                     </td>
                 </tr>
                 {% else %}
@@ -264,31 +239,59 @@
     </div>
 </div>
 </div>
+
+    <dialog id="transaction-edit-dialog" class="transaction-edit-dialog" aria-labelledby="transaction-edit-title">
+        <form id="transaction-edit-form" method="POST">
+            <h2 id="transaction-edit-title">Edit transaction</h2>
+            <div class="transaction-detail-grid" aria-label="Transaction details">
+                <div><span>Date</span><strong data-edit-detail="date"></strong></div>
+                <div><span>Member</span><strong data-edit-detail="member"></strong></div>
+                <div><span>Account</span><strong data-edit-detail="account"></strong></div>
+                <div><span>Account type</span><strong data-edit-detail="account-type"></strong></div>
+                <div class="transaction-detail-description"><span>Description</span><strong data-edit-detail="description"></strong></div>
+                <div><span>Fill type</span><strong data-edit-detail="fill-type"></strong></div>
+                <div><span>Amount</span><strong data-edit-detail="amount"></strong></div>
+            </div>
+            <input type="hidden" name="month" value="{{ selected_month }}">
+            <div class="transaction-edit-fields">
+                <div class="form-group">
+                    <label for="transaction-edit-type">Type</label>
+                    <select id="transaction-edit-type" name="type" data-transaction-type required>
+                        {% for transaction_type in transaction_types %}
+                        <option value="{{ transaction_type }}">{{ transaction_type }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="transaction-edit-category">Category</label>
+                    <select id="transaction-edit-category" name="category" data-category-select required>
+                        <option value="Uncategorized">Uncategorized</option>
+                    </select>
+                </div>
+                <div class="form-group transaction-edit-subcategory">
+                    <label for="transaction-edit-subcategory">Subcategory</label>
+                    <div class="subcategory-autocomplete">
+                        <input id="transaction-edit-subcategory" name="subcategory" data-subcategory-input required aria-autocomplete="list" aria-expanded="false" aria-controls="transaction-edit-subcategory-suggestions">
+                        <div id="transaction-edit-subcategory-suggestions" class="subcategory-suggestions" role="listbox" data-subcategory-suggestions hidden></div>
+                    </div>
+                </div>
+                <div class="form-group transaction-edit-comments">
+                    <label for="transaction-edit-comments">Comments</label>
+                    <textarea id="transaction-edit-comments" name="comments" rows="3"></textarea>
+                </div>
+            </div>
+            <div class="transaction-edit-actions">
+                <button class="btn btn-secondary" type="button" data-close-transaction-dialog>Cancel</button>
+                <button class="btn btn-primary" type="submit">Save changes</button>
+            </div>
+        </form>
+    </dialog>
 {% endblock %}
 
 {% block extra_js %}
 <script>
-    const categorySubcategories = {{ category_subcategories|tojson }};
-
-    function refreshSubcategories(row) {
-        const categorySelect = row.querySelector('[data-category-select]');
-        const subcategorySelect = row.querySelector('[data-subcategory-select]');
-        if (!categorySelect || !subcategorySelect) {
-            return;
-        }
-
-        const category = categorySelect.value;
-        const current = subcategorySelect.value;
-        const values = categorySubcategories[category] || [];
-        subcategorySelect.innerHTML = '';
-        values.forEach((value) => {
-            const option = new Option(value, value, value === current, value === current);
-            subcategorySelect.add(option);
-        });
-        if (!values.includes(current) && current) {
-            subcategorySelect.add(new Option(current, current, true, true));
-        }
-    }
+    const categoryChoices = {{ category_choices|tojson }};
+    const allSubcategoryChoices = {{ subcategory_choices|tojson }};
 
     const monthInput = document.getElementById('transactions-month');
     const table = document.getElementById('transactions-table');
@@ -298,6 +301,7 @@
     const prevPageButtons = Array.from(document.querySelectorAll('[data-page-action="prev"]'));
     const nextPageButtons = Array.from(document.querySelectorAll('[data-page-action="next"]'));
     const pageInfoElements = Array.from(document.querySelectorAll('[data-page-info]'));
+    const transactionFilterStoragePrefix = `financemanager:transaction-filters:{{ user_id }}`;
     let currentPage = 1;
     let rowsPerPage = Number(pageSizeSelects[0]?.value || 10);
 
@@ -424,14 +428,251 @@
         });
     });
 
+    columnFilters.forEach((input) => {
+        const key = `${transactionFilterStoragePrefix}:${input.dataset.columnFilter}`;
+        const savedValue = sessionStorage.getItem(key);
+        if (savedValue !== null) {
+            input.value = savedValue;
+            sessionStorage.removeItem(key);
+        }
+    });
+
     renderTable();
 
-    document.querySelectorAll('tr[data-date]').forEach((row) => {
-        const categorySelect = row.querySelector('[data-category-select]');
-        if (categorySelect) {
-            categorySelect.addEventListener('change', () => refreshSubcategories(row));
-            refreshSubcategories(row);
+    function categorySelectFor(input) {
+        return input.closest('tr')?.querySelector('[data-category-select]')
+            || input.form?.querySelector('[name="category"]');
+    }
+
+    function typeSelectFor(input) {
+        return input.form?.querySelector('[data-transaction-type]');
+    }
+
+    function updateCategoryOptions(select, preferredCategory = select.value) {
+        const transactionType = typeSelectFor(select)?.value;
+        const availableCategories = new Set(
+            categoryChoices
+                .filter((choice) => choice.type === transactionType)
+                .map((choice) => choice.category)
+        );
+        availableCategories.add('Uncategorized');
+        const categories = [...availableCategories]
+            .filter((category) => category !== 'Uncategorized')
+            .sort((left, right) => left.localeCompare(right));
+        select.replaceChildren(
+            new Option('Uncategorized', 'Uncategorized'),
+            ...categories.map((category) => new Option(category, category))
+        );
+        select.value = availableCategories.has(preferredCategory)
+            ? preferredCategory
+            : 'Uncategorized';
+    }
+
+    function isSubcategoryAvailable(input, subcategory, matchCategory = false) {
+        const categorySelect = categorySelectFor(input);
+        const transactionType = typeSelectFor(input)?.value;
+        return allSubcategoryChoices.some((choice) =>
+            choice.type === transactionType
+            && (!matchCategory || choice.category === categorySelect?.value)
+            && normalize(choice.subcategory) === normalize(subcategory)
+        );
+    }
+
+    function resetUnavailableSubcategory(input, matchCategory = false) {
+        if (!isSubcategoryAvailable(input, input.value, matchCategory)) {
+            input.value = 'Uncategorized';
         }
+    }
+
+    document.querySelectorAll('[data-transaction-type]').forEach((typeSelect) => {
+        const categorySelect = typeSelect.form?.querySelector('[data-category-select]');
+        const subcategoryInput = typeSelect.form?.querySelector('[data-subcategory-input]');
+        if (categorySelect) {
+            updateCategoryOptions(categorySelect);
+        }
+        typeSelect.addEventListener('change', () => {
+            if (categorySelect) {
+                updateCategoryOptions(categorySelect);
+            }
+            if (subcategoryInput) {
+                subcategoryInput.dataset.allowAnyType = 'false';
+                resetUnavailableSubcategory(subcategoryInput);
+                hideSubcategorySuggestions(subcategoryInput);
+            }
+        });
+    });
+
+    document.querySelectorAll('[data-category-select]').forEach((categorySelect) => {
+        categorySelect.addEventListener('change', () => {
+            const subcategoryInput = categorySelect.form?.querySelector('[data-subcategory-input]');
+            if (subcategoryInput) {
+                resetUnavailableSubcategory(subcategoryInput, true);
+                hideSubcategorySuggestions(subcategoryInput);
+            }
+        });
+    });
+
+    function hideSubcategorySuggestions(input) {
+        const suggestions = input.parentElement.querySelector('[data-subcategory-suggestions]');
+        suggestions.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+    }
+
+    function updateCategoryFromSubcategory(input) {
+        const value = normalize(input.value);
+        if (!value) return;
+
+        const typeSelect = typeSelectFor(input);
+        const allowAnyType = input.dataset.allowAnyType === 'true';
+        const matches = allSubcategoryChoices.filter(
+            (choice) => (allowAnyType || choice.type === typeSelect?.value)
+                && normalize(choice.subcategory) === value
+        );
+        const categorySelect = categorySelectFor(input);
+        if (!categorySelect) return;
+
+        if (matches.length === 1) {
+            if (allowAnyType && typeSelect && typeSelect.value !== matches[0].type) {
+                typeSelect.value = matches[0].type;
+                updateCategoryOptions(categorySelect, matches[0].category);
+            }
+            categorySelect.value = matches[0].category;
+        } else if (matches.length > 1 && matches.some(
+            (choice) => choice.category === categorySelect.value
+        )) {
+            return;
+        }
+    }
+
+    function updateSubcategorySuggestions(input, showAll = false) {
+        const suggestions = input.parentElement.querySelector('[data-subcategory-suggestions]');
+        const query = normalize(input.value);
+        const categorySelect = categorySelectFor(input);
+        const transactionType = typeSelectFor(input)?.value;
+        const allowAnyType = input.dataset.allowAnyType === 'true';
+        const availableChoices = allSubcategoryChoices.filter(
+            (choice) => allowAnyType || choice.type === transactionType
+        );
+        const matches = showAll || !query
+            ? availableChoices
+            : query.length >= 3
+                ? availableChoices.filter(
+                    (choice) => normalize(choice.subcategory).includes(query)
+                )
+                : [];
+        suggestions.replaceChildren(...matches.map((choice) => {
+            const option = document.createElement('button');
+            option.type = 'button';
+            option.className = 'subcategory-suggestion';
+            option.setAttribute('role', 'option');
+            option.textContent = allowAnyType
+                ? `${choice.subcategory} — ${choice.category} (${choice.type})`
+                : `${choice.subcategory} — ${choice.category}`;
+            option.addEventListener('mousedown', (event) => event.preventDefault());
+            option.addEventListener('click', () => {
+                input.value = choice.subcategory;
+                const typeSelect = typeSelectFor(input);
+                if (typeSelect && typeSelect.value !== choice.type) {
+                    typeSelect.value = choice.type;
+                    updateCategoryOptions(categorySelect, choice.category);
+                }
+                if (categorySelect) categorySelect.value = choice.category;
+                input.dataset.allowAnyType = 'false';
+                input.focus();
+                hideSubcategorySuggestions(input);
+            });
+            return option;
+        }));
+        suggestions.hidden = matches.length === 0;
+        input.setAttribute('aria-expanded', String(matches.length > 0));
+    }
+
+    document.querySelectorAll('[data-subcategory-input]').forEach((input) => {
+        const suggestions = input.parentElement.querySelector('[data-subcategory-suggestions]');
+        input.addEventListener('focus', () => updateSubcategorySuggestions(input, true));
+        input.addEventListener('click', () => updateSubcategorySuggestions(input, true));
+        input.addEventListener('input', () => {
+            updateSubcategorySuggestions(input);
+            updateCategoryFromSubcategory(input);
+        });
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') {
+                hideSubcategorySuggestions(input);
+            } else if (event.key === 'ArrowDown' && !suggestions.hidden) {
+                event.preventDefault();
+                suggestions.querySelector('button')?.focus();
+            }
+        });
+        input.addEventListener('blur', (event) => {
+            if (suggestions.contains(event.relatedTarget)) return;
+            setTimeout(() => {
+                if (!suggestions.contains(document.activeElement)) {
+                    hideSubcategorySuggestions(input);
+                }
+            }, 150);
+        });
+    });
+
+    const transactionEditDialog = document.getElementById('transaction-edit-dialog');
+    const transactionEditForm = document.getElementById('transaction-edit-form');
+    const transactionEditType = document.getElementById('transaction-edit-type');
+    const transactionEditCategory = document.getElementById('transaction-edit-category');
+    const transactionEditSubcategory = document.getElementById('transaction-edit-subcategory');
+    const transactionEditComments = document.getElementById('transaction-edit-comments');
+
+    transactionEditForm.addEventListener('submit', () => {
+        columnFilters.forEach((input) => {
+            const key = `${transactionFilterStoragePrefix}:${input.dataset.columnFilter}`;
+            sessionStorage.setItem(key, input.value);
+        });
+    });
+
+    function ensureSelectOption(select, value) {
+        if (!Array.from(select.options).some((option) => option.value === value)) {
+            select.add(new Option(value, value));
+        }
+    }
+
+    document.querySelectorAll('[data-edit-transaction]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const row = button.closest('tr');
+            transactionEditForm.action = row.dataset.editUrl;
+            transactionEditForm.elements.namedItem('month').value = monthInput.value;
+
+            const amount = Number(row.dataset.amount);
+            const detailValues = {
+                date: row.dataset.date,
+                member: row.dataset.member,
+                account: row.dataset.account,
+                'account-type': row.dataset.accountType,
+                description: row.dataset.transactionDescription,
+                'fill-type': row.dataset.fillType,
+                amount: Number.isFinite(amount)
+                    ? `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    : row.dataset.amount,
+            };
+            Object.entries(detailValues).forEach(([key, value]) => {
+                const detail = transactionEditDialog.querySelector(`[data-edit-detail="${key}"]`);
+                detail.textContent = value || '—';
+            });
+
+            ensureSelectOption(transactionEditType, row.dataset.type);
+            transactionEditType.value = row.dataset.type;
+            updateCategoryOptions(transactionEditCategory, row.dataset.category);
+            transactionEditSubcategory.dataset.allowAnyType = 'true';
+            transactionEditSubcategory.value = row.dataset.subcategory;
+            resetUnavailableSubcategory(transactionEditSubcategory, true);
+            transactionEditComments.value = row.dataset.comments || '';
+            transactionEditDialog.showModal();
+            transactionEditType.focus();
+        });
+    });
+
+    document.querySelector('[data-close-transaction-dialog]')?.addEventListener('click', () => {
+        transactionEditDialog.close();
+    });
+    transactionEditDialog.addEventListener('click', (event) => {
+        if (event.target === transactionEditDialog) transactionEditDialog.close();
     });
 
     const transactionTabs = Array.from(document.querySelectorAll('[data-transaction-tab]'));

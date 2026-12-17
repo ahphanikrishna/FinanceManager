@@ -85,7 +85,8 @@ def financial_grid_payload(session: Session, user_id, month: str) -> dict:
     For each transaction type the payload carries the selected month's line
     items, the categories/subcategories present in that month, and a
     ``TREND_MONTHS``-month total series keyed by ``"All"``,
-    ``"<Category>"`` and ``"<Category>|<Subcategory>"``.
+    ``"<Category>"`` and ``"<Category>|<Subcategory>"``. Member-specific
+    equivalents are included under each card's ``trend_by_member`` key.
     """
     user_id = int(user_id)
     start, end = _month_bounds(month)
@@ -95,6 +96,7 @@ def financial_grid_payload(session: Session, user_id, month: str) -> dict:
 
     type_key_by_name = {key.strip().lower(): key for key, _ in FIN_GRID_TYPES}
     bucket_totals = {}
+    member_bucket_totals = {}
     items_by_type = {key: [] for key, _ in FIN_GRID_TYPES}
 
     for tx in transactions:
@@ -103,13 +105,15 @@ def financial_grid_payload(session: Session, user_id, month: str) -> dict:
             continue
         category = (tx.category or "").strip() or "Uncategorized"
         subcategory = (tx.subcategory or "").strip()
+        member = (tx.member or "").strip() or "Unassigned"
         # Transfers keep their sign (to others = negative, from others =
         # positive) so grouped transfers net out; other types are magnitude.
         amount = float(tx.amount or 0.0) if type_key == "Transfer" else abs(float(tx.amount or 0.0))
         month_str = tx.date.strftime("%Y-%m")
-        bucket_totals[(type_key, category, subcategory, month_str)] = (
-            bucket_totals.get((type_key, category, subcategory, month_str), 0.0) + amount
-        )
+        bucket_key = (type_key, category, subcategory, month_str)
+        bucket_totals[bucket_key] = bucket_totals.get(bucket_key, 0.0) + amount
+        member_totals = member_bucket_totals.setdefault(member, {})
+        member_totals[bucket_key] = member_totals.get(bucket_key, 0.0) + amount
         if month_str == month:
             items_by_type[type_key].append({
                 "id": tx.id,
@@ -147,11 +151,13 @@ def financial_grid_payload(session: Session, user_id, month: str) -> dict:
                 ],
             })
 
-        def series_for(category=None, subcategory=None):
+        def series_for(category=None, subcategory=None, member=None):
             series = []
+            buckets = bucket_totals.items() if member is None else member_bucket_totals.get(member, {}).items()
             for label_month in labels:
                 total = 0.0
-                for (t, category_key, sub_key, month_str), value in bucket_totals.items():
+                for bucket_key, value in buckets:
+                    t, category_key, sub_key, month_str = bucket_key
                     if t != type_key or month_str != label_month:
                         continue
                     if category is not None and category_key != category:
@@ -162,11 +168,23 @@ def financial_grid_payload(session: Session, user_id, month: str) -> dict:
                 series.append(round(total, 2))
             return series
 
-        trend = {"All": series_for()}
-        for category in category_totals:
-            trend[category] = series_for(category=category)
-            for subcategory in category_subs.get(category, {}):
-                trend[f"{category}|{subcategory}"] = series_for(category=category, subcategory=subcategory)
+        def trend_for(member=None):
+            member_trend = {"All": series_for(member=member)}
+            for category in category_totals:
+                member_trend[category] = series_for(category=category, member=member)
+                for subcategory in category_subs.get(category, {}):
+                    member_trend[f"{category}|{subcategory}"] = series_for(
+                        category=category,
+                        subcategory=subcategory,
+                        member=member,
+                    )
+            return member_trend
+
+        trend = trend_for()
+        trend_by_member = {
+            member: trend_for(member)
+            for member in sorted(member_bucket_totals)
+        }
 
         card_total = sum(category_totals.values())
         # Progress bars use magnitude shares so signed nets (transfers) still
@@ -208,9 +226,11 @@ def financial_grid_payload(session: Session, user_id, month: str) -> dict:
             "categories": categories,
             "groups": groups,
             "trend": trend,
+            "trend_by_member": trend_by_member,
         })
 
-    return {"month": month, "labels": labels, "cards": cards}
+    members = sorted(member_bucket_totals)
+    return {"month": month, "labels": labels, "members": members, "cards": cards}
 
 
 def _month_totals(transactions) -> dict:

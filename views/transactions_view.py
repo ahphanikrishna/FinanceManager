@@ -12,6 +12,7 @@ from .month_filter import available_months
 
 
 transactions_view_bp = Blueprint("transactions_view", __name__)
+TRANSACTION_TYPES = ("Expenditure", "Income", "Investment", "Transfer")
 
 
 PARSER_IMPORTS = {
@@ -47,6 +48,22 @@ def _month_bounds(month):
 
 def _user_records(session, model):
     return session.query(model).filter(model.user_id == current_user.id).order_by(model.id).all()
+
+
+def _category_for_subcategory(session, user_id, subcategory, transaction_type=None):
+    normalized_subcategory = (subcategory or "").strip().casefold()
+    if not normalized_subcategory:
+        return None
+
+    matching_categories = {
+        category.Category.strip()
+        for category in session.query(Category).filter_by(user_id=user_id).all()
+        if category.Category
+        and category.Category.strip()
+        and (transaction_type is None or category.type == transaction_type)
+        and (category.subcategory or "").strip().casefold() == normalized_subcategory
+    }
+    return next(iter(matching_categories)) if len(matching_categories) == 1 else None
 
 
 def _parse_date(value):
@@ -98,18 +115,51 @@ def transactions_page():
             transaction_query = transaction_query.filter(Transaction.category.ilike(f"%{selected_category}%"))
         transactions = transaction_query.order_by(Transaction.date.desc(), Transaction.id.desc()).all()
         categories = _user_records(session, Category)
-        category_subcategories = {}
+        category_choice_pairs = set()
+        subcategory_choice_pairs = set()
+        available_types = set(TRANSACTION_TYPES)
         for category in categories:
-            category_subcategories.setdefault(category.Category, set()).add(category.subcategory)
+            category_name = (category.Category or "").strip()
+            subcategory = (category.subcategory or "").strip()
+            category_type = (category.type or "").strip()
+            if category_name and category_type:
+                available_types.add(category_type)
+                category_choice_pairs.add((category_type, category_name))
+                if subcategory:
+                    subcategory_choice_pairs.add((category_type, category_name, subcategory))
+        for transaction in transactions:
+            category_name = (transaction.category or "").strip()
+            subcategory = (transaction.subcategory or "").strip()
+            transaction_type = (transaction.type or "").strip()
+            if category_name and transaction_type:
+                available_types.add(transaction_type)
+                category_choice_pairs.add((transaction_type, category_name))
+                if subcategory:
+                    subcategory_choice_pairs.add((transaction_type, category_name, subcategory))
+        for transaction_type in available_types:
+            category_choice_pairs.add((transaction_type, "Uncategorized"))
+            subcategory_choice_pairs.add((transaction_type, "Uncategorized", "Uncategorized"))
+        category_choices = [
+            {"type": transaction_type, "category": category_name}
+            for transaction_type, category_name in sorted(
+                category_choice_pairs,
+                key=lambda pair: (pair[0].casefold(), pair[1].casefold()),
+            )
+        ]
+        subcategory_choices = [
+            {"type": transaction_type, "category": category_name, "subcategory": subcategory}
+            for transaction_type, category_name, subcategory in sorted(
+                subcategory_choice_pairs,
+                key=lambda triple: tuple(value.casefold() for value in triple),
+            )
+        ]
         return render_template(
             "transactions.html",
             transactions=transactions,
             accounts=_user_records(session, Account),
             members=_user_records(session, Member),
-            categories=categories,
-            category_subcategories={
-                name: sorted(values) for name, values in category_subcategories.items()
-            },
+            category_choices=category_choices,
+            subcategory_choices=subcategory_choices,
             selected_month=selected_month,
             month_options=month_options,
             selected_member=selected_member,
@@ -117,6 +167,7 @@ def transactions_page():
             selected_type=selected_type,
             selected_category=selected_category,
             user_id=current_user.id,
+            transaction_types=TRANSACTION_TYPES,
         )
     finally:
         session.close()
@@ -144,6 +195,13 @@ def create_manual_transaction():
         elif transaction_type == "Income":
             amount = abs(amount)
 
+        subcategory = request.form.get("subcategory", "Uncategorized").strip()
+        category = _category_for_subcategory(
+            session, current_user.id, subcategory, transaction_type
+        )
+        if category is None:
+            category = request.form.get("category", "Uncategorized").strip()
+
         session.add(Transaction(
             date=_parse_date(request.form.get("date")),
             member=member.name,
@@ -152,8 +210,8 @@ def create_manual_transaction():
             description=request.form.get("description", "").strip(),
             type=transaction_type,
             amount=amount,
-            category=request.form.get("category", "Uncategorized").strip(),
-            subcategory=request.form.get("subcategory", "Uncategorized").strip(),
+            category=category,
+            subcategory=subcategory,
             fill_type="Manual",
             comments=request.form.get("comments", "").strip(),
             user_id=current_user.id,
@@ -249,9 +307,33 @@ def update_transaction(transaction_id):
         if transaction is None:
             flash("Transaction not found.", "error")
         else:
-            transaction.category = request.form.get("category", "Uncategorized").strip()
-            transaction.subcategory = request.form.get("subcategory", "Uncategorized").strip()
-            transaction.comments = request.form.get("comments", "").strip()
+            submitted_type = request.form.get("type")
+            if (
+                submitted_type is not None
+                and submitted_type.strip() not in TRANSACTION_TYPES
+                and submitted_type.strip() != transaction.type
+            ):
+                flash("Select a valid transaction type.", "error")
+                return redirect(url_for(
+                    "transactions_view.transactions_page",
+                    month=request.form.get("month", ""),
+                ))
+            if "category" in request.form:
+                transaction.category = request.form["category"].strip()
+            if "subcategory" in request.form:
+                transaction.subcategory = request.form["subcategory"].strip()
+                inferred_category = _category_for_subcategory(
+                    session,
+                    current_user.id,
+                    transaction.subcategory,
+                    submitted_type.strip() if submitted_type is not None else transaction.type,
+                )
+                if inferred_category is not None:
+                    transaction.category = inferred_category
+            if submitted_type is not None:
+                transaction.type = submitted_type.strip()
+            if "comments" in request.form:
+                transaction.comments = request.form["comments"].strip()
             session.commit()
             flash("Transaction updated.", "success")
     except SQLAlchemyError:

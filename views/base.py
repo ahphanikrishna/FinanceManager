@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from flask import Blueprint, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
-from app.models import Onboarding, Transaction
+from app.models import Member, Onboarding, Transaction
 from app.repository import DatabaseRepository
 from app.services import insights_service, onboarding_service
 from .month_filter import available_months
@@ -62,6 +62,12 @@ def dashboard():
         progress = onboarding_service.get_progress(session, user_id)
         insights = insights_service.dashboard_payload(session, user_id, selected_month)
         fin_grid = insights_service.financial_grid_payload(session, user_id, selected_month)
+        member_names = {
+            (member.name or "").strip()
+            for member in session.query(Member).filter_by(user_id=current_user.id).all()
+            if (member.name or "").strip()
+        }
+        member_names.update(fin_grid["members"])
     finally:
         session.close()
 
@@ -73,6 +79,7 @@ def dashboard():
         setup_complete=onboarding_service.is_complete(progress),
         insights=insights,
         fin_grid=fin_grid,
+        members=sorted(member_names),
     )
 
 @home_bp.route('/accounts')

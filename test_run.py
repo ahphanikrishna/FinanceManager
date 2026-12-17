@@ -1,3 +1,4 @@
+import json
 import re
 import uuid
 
@@ -132,6 +133,53 @@ class TestPageRendering(LoggedInTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("/settings", response.headers.get("Location", ""))
 
+    def test_category_types_render_as_filtered_two_column_tables_sorted_by_category(self):
+        session = DatabaseRepository().get_session()
+        try:
+            session.add_all([
+                Category(Category="Zulu", subcategory="Last", type="Expenditure", user_id=self.user_id),
+                Category(Category="Alpha", subcategory="First", type="Expenditure", user_id=self.user_id),
+                Category(Category="Salary", subcategory="Monthly", type="Income", user_id=self.user_id),
+                Category(Category="Funds", subcategory="Index", type="Investment", user_id=self.user_id),
+                Category(Category="Transfer", subcategory="Between accounts", type="Transfer", user_id=self.user_id),
+            ])
+            session.commit()
+        finally:
+            session.close()
+
+        body = self.client.get("/settings?tab=categories").get_data(as_text=True)
+        table_types = re.findall(
+            r'<table class="settings-category-table" data-category-table="([^"]+)"',
+            body,
+        )
+        self.assertEqual(table_types, ["Expenditure", "Income", "Investment", "Transfer"])
+        expenditure_table = re.search(
+            r'<table class="settings-category-table" data-category-table="Expenditure".*?</table>',
+            body,
+            re.DOTALL,
+        ).group(0)
+        self.assertEqual(expenditure_table.count('scope="col"'), 2)
+        self.assertEqual(expenditure_table.count("data-category-filter="), 2)
+        self.assertLess(
+            expenditure_table.index('data-category="Alpha"'),
+            expenditure_table.index('data-category="Zulu"'),
+        )
+        self.assertIn('data-category-filter="category"', expenditure_table)
+        self.assertIn('data-category-filter="subcategory"', expenditure_table)
+        self.assertIn('class="btn btn-danger btn-sm" type="submit">Delete</button>', expenditure_table)
+        self.assertIn("row.hidden = !filters.every((filter) => {", body)
+        self.assertIn("filter.addEventListener('input', filterRows)", body)
+        self.assertIn('role="tablist" aria-label="Category types"', body)
+        category_tabs = re.findall(r'data-category-type-tab="([^"]+)"', body)
+        category_panels = re.findall(r'data-category-type-panel="([^"]+)"', body)
+        self.assertEqual(category_tabs, ["Expenditure", "Income", "Investment", "Transfer"])
+        self.assertEqual(category_panels, category_tabs)
+        self.assertEqual(body.count('class="category-type-panel active"'), 1)
+        self.assertIn('data-category-type-tab="Expenditure">Expenditures</button>', body)
+        self.assertIn('data-category-type-tab="Investment">Investments</button>', body)
+        self.assertIn('data-category-type-tab="Transfer">Transfers</button>', body)
+        self.assertIn("const categoryTypeTabs = Array.from", body)
+
     def test_transactions_pagination_controls_render_at_both_ends(self):
         body = self.client.get("/transactions").get_data(as_text=True)
         self.assertIn('<header class="transactions-page-header">', body)
@@ -139,6 +187,171 @@ class TestPageRendering(LoggedInTestCase):
         self.assertIn('data-table-pagination="bottom"', body)
         self.assertIn('id="transactions-page-size-top"', body)
         self.assertIn('id="transactions-page-size-bottom"', body)
+
+    def test_subcategory_suggestions_include_all_categories_and_require_three_characters(self):
+        from datetime import date
+
+        session = DatabaseRepository().get_session()
+        try:
+            transaction = Transaction(
+                date=date.today(),
+                member="SMOKE MEMBER",
+                account="Smoke SBI",
+                account_type="Savings",
+                description="Test transaction",
+                type="Expenditure",
+                amount=-10,
+                category="Groceries",
+                subcategory="Food",
+                fill_type="Manual",
+                comments="",
+                user_id=self.user_id,
+            )
+            session.add_all([
+                Category(Category="Groceries", subcategory="Food", type="Expenditure", user_id=self.user_id),
+                Category(Category="Transport", subcategory="Fuel", type="Expenditure", user_id=self.user_id),
+                Category(Category="Dining", subcategory="Food", type="Expenditure", user_id=self.user_id),
+                Category(Category="Salary", subcategory="Bonus", type="Income", user_id=self.user_id),
+                transaction,
+            ])
+            session.commit()
+            transaction_id = transaction.id
+        finally:
+            session.close()
+
+        month = date.today().strftime("%Y-%m")
+        body = self.client.get(f"/transactions?month={month}").get_data(as_text=True)
+
+        self.assertIn('role="listbox" data-subcategory-suggestions', body)
+        self.assertIn(
+            '<input id="transaction-edit-subcategory" name="subcategory" data-subcategory-input required',
+            body,
+        )
+        self.assertIn('"category": "Dining", "subcategory": "Food"', body)
+        self.assertIn('"category": "Groceries", "subcategory": "Food"', body)
+        self.assertIn('"category": "Salary", "type": "Income"', body)
+        self.assertIn('"category": "Salary", "subcategory": "Bonus", "type": "Income"', body)
+        self.assertIn('data-transaction-type', body)
+        self.assertIn('data-category-select', body)
+        self.assertIn('choice.type === transactionType', body)
+        self.assertIn(
+            "const availableChoices = allSubcategoryChoices.filter(\n            (choice) => allowAnyType || choice.type === transactionType\n        );",
+            body,
+        )
+        self.assertIn("transactionEditSubcategory.dataset.allowAnyType = 'true'", body)
+        self.assertIn("typeSelect.value = choice.type", body)
+        self.assertIn("updateCategoryOptions(categorySelect, choice.category)", body)
+        self.assertIn("typeSelect.addEventListener('change'", body)
+        self.assertIn("input.addEventListener('focus', () => updateSubcategorySuggestions(input, true))", body)
+        self.assertIn("input.addEventListener('click', () => updateSubcategorySuggestions(input, true))", body)
+        self.assertIn("`${choice.subcategory} — ${choice.category} (${choice.type})`", body)
+        self.assertIn("`${choice.subcategory} — ${choice.category}`", body)
+        self.assertIn("query.length >= 3", body)
+        self.assertIn("transactionEditDialog.showModal()", body)
+        self.assertIn("transactionEditComments.value = row.dataset.comments || ''", body)
+        self.assertIn("categorySelect.value = choice.category", body)
+        self.assertIn("transactionEditForm.addEventListener('submit'", body)
+        self.assertIn("sessionStorage.setItem(key, input.value)", body)
+        self.assertIn("input.value = savedValue", body)
+        row = re.search(
+            r'<tr data-transaction-id=".*?</tr>',
+            body,
+            re.DOTALL,
+        ).group(0)
+        self.assertIn('<td data-label="Category">Groceries</td>', row)
+        self.assertIn('<td data-label="Subcategory">Food</td>', row)
+        self.assertNotIn('data-subcategory-input', row)
+        self.assertNotIn('data-category-select', row)
+        self.assertNotIn('name="comments"', row)
+        dialog = body.split('<dialog id="transaction-edit-dialog"', 1)[1].split("</dialog>", 1)[0]
+        for field in ('name="type"', 'name="category"', 'name="subcategory"', 'name="comments"'):
+            self.assertIn(field, dialog)
+        for detail in ('date', 'member', 'account', 'account-type', 'description', 'fill-type', 'amount'):
+            self.assertIn(f'data-edit-detail="{detail}"', dialog)
+
+        response = self.client.post(
+            f"/transactions/{transaction_id}/edit",
+            data={"month": month, "subcategory": "Bonus", "type": "Income"},
+        )
+        self.assertEqual(response.status_code, 302)
+        session = DatabaseRepository().get_session()
+        try:
+            updated = session.get(Transaction, transaction_id)
+            self.assertEqual(updated.category, "Salary")
+            self.assertEqual(updated.subcategory, "Bonus")
+            self.assertEqual(updated.type, "Income")
+        finally:
+            session.close()
+
+        response = self.client.post(
+            f"/transactions/{transaction_id}/edit",
+            data={"month": month, "category": "Dining", "subcategory": "Food"},
+        )
+        self.assertEqual(response.status_code, 302)
+        session = DatabaseRepository().get_session()
+        try:
+            updated = session.get(Transaction, transaction_id)
+            self.assertEqual(updated.category, "Dining")
+            self.assertEqual(updated.subcategory, "Food")
+            self.assertEqual(updated.type, "Income")
+        finally:
+            session.close()
+
+        response = self.client.post(
+            f"/transactions/{transaction_id}/edit",
+            data={"month": month, "type": "Not a transaction type"},
+            follow_redirects=True,
+        )
+        self.assertIn("Select a valid transaction type.", response.get_data(as_text=True))
+        session = DatabaseRepository().get_session()
+        try:
+            updated = session.get(Transaction, transaction_id)
+            self.assertEqual(updated.type, "Income")
+        finally:
+            session.close()
+
+    def test_manual_transaction_infers_unique_subcategory_category(self):
+        from datetime import date
+
+        session = DatabaseRepository().get_session()
+        try:
+            account = Account(account_name="Smoke Account", account_type="Savings", user_id=self.user_id)
+            member = Member(name="Smoke Member", user_id=self.user_id)
+            session.add_all([
+                Category(Category="Transport", subcategory="Fuel", type="Expenditure", user_id=self.user_id),
+                account,
+                member,
+            ])
+            session.commit()
+            account_id = account.id
+            member_id = member.id
+        finally:
+            session.close()
+
+        response = self.client.post(
+            "/transactions/manual",
+            data={
+                "date": date.today().isoformat(),
+                "amount": "10",
+                "description": "Manual fuel expense",
+                "type": "Expenditure",
+                "account_id": str(account_id),
+                "member_id": str(member_id),
+                "category": "Uncategorized",
+                "subcategory": "fuel",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        session = DatabaseRepository().get_session()
+        try:
+            transaction = session.query(Transaction).filter_by(
+                user_id=self.user_id, description="Manual fuel expense"
+            ).one()
+            self.assertEqual(transaction.category, "Transport")
+            self.assertEqual(transaction.subcategory, "fuel")
+        finally:
+            session.close()
 
     def test_dashboard_and_transactions_tabs_are_scoped_to_current_user(self):
         dashboard_body = self.client.get("/dashboard").get_data(as_text=True)
@@ -850,6 +1063,7 @@ class TestFinGrid(LoggedInTestCase):
         ]
         session = DatabaseRepository().get_session()
         try:
+            session.add(Member(name="SMOKE MEMBER", user_id=self.user_id))
             for tx_type, category, subcategory, description, amount in self.seed:
                 session.add(Transaction(
                     date=day,
@@ -902,7 +1116,7 @@ class TestFinGrid(LoggedInTestCase):
         # Grouped category -> subcategory hierarchy with badges and progress bars.
         for marker in ("fin-groups", "fin-group-toggle", "fin-subs", "fin-sub-toggle",
                        "fin-badge", "fin-group-bar", "fin-collapse-toggle",
-                       "fin-sub-collapse", "fin-item-desc",
+                       "fin-sub-collapse", "fin-item-desc", "fin-type-ribbon",
                        'data-fin-action="all"', 'data-fin-action="none"'):
             self.assertIn(marker, body)
         # One collapse toggle per category group and per named subcategory.
@@ -979,6 +1193,9 @@ class TestFinGrid(LoggedInTestCase):
 
     def test_graph_dropdowns_offer_category_series(self):
         body = self._body()
+        self.assertIn('id="fin-member-filter"', body)
+        self.assertIn('<option value="" selected>All members</option>', body)
+        self.assertIn('<option value="SMOKE MEMBER">SMOKE MEMBER</option>', body)
         self.assertEqual(body.count('class="fin-chart-select"'), 4)
         exp_chart = re.search(
             r'<div class="fin-chart" data-fin-type="Expenditure">.*?</select>', body, re.S
@@ -994,6 +1211,50 @@ class TestFinGrid(LoggedInTestCase):
         )
         self.assertIn('<option value="Transfers|To Others">', trf_chart.group(0))
         self.assertIn('<option value="Transfers|From Others">', trf_chart.group(0))
+
+    def test_member_filter_payload_separates_trend_series(self):
+        from datetime import date, timedelta
+
+        previous = date.today().replace(day=1) - timedelta(days=1)
+        session = DatabaseRepository().get_session()
+        try:
+            session.add(Member(name="OTHER MEMBER", user_id=self.user_id))
+            session.add(Transaction(
+                date=previous,
+                member="OTHER MEMBER",
+                account="Smoke SBI",
+                account_type="Savings",
+                description="Previous month groceries",
+                type="Expenditure",
+                amount=-42.50,
+                category="Groceries",
+                subcategory="Online",
+                fill_type="Manual",
+                comments="",
+                user_id=self.user_id,
+            ))
+            session.commit()
+        finally:
+            session.close()
+
+        body = self._body()
+        payload_match = re.search(
+            r'<script id="fin-grid-data" type="application/json">(.*?)</script>',
+            body,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(payload_match)
+        payload = json.loads(payload_match.group(1))
+        expenditure = next(card for card in payload["cards"] if card["type"] == "Expenditure")
+        previous_index = payload["labels"].index(previous.strftime("%Y-%m"))
+        current_index = payload["labels"].index(self.cur_month)
+
+        self.assertIn("OTHER MEMBER", payload["members"])
+        self.assertEqual(expenditure["trend_by_member"]["OTHER MEMBER"]["Groceries"][previous_index], 42.5)
+        self.assertEqual(expenditure["trend_by_member"]["SMOKE MEMBER"]["Groceries"][previous_index], 0.0)
+        self.assertEqual(expenditure["trend_by_member"]["SMOKE MEMBER"]["Groceries"][current_index], 450.75)
+        self.assertEqual(expenditure["trend"]["Groceries"][previous_index], 42.5)
+        self.assertEqual(expenditure["trend"]["Groceries"][current_index], 450.75)
 
     def test_charts_separate_section_and_collapsed_defaults(self):
         body = self._body()
@@ -1181,8 +1442,9 @@ class TestBackupRestore(LoggedInTestCase):
         ), patch(
             "views.settings_view.google_drive_service.list_database_backups",
             return_value=[{"id": "file-id", "date": "2026-12-03 12:00:00"}],
-        ):
+        ) as list_backups:
             body = self.client.get("/settings?tab=drive").get_data(as_text=True)
+        list_backups.assert_called_once()
         self.assertIn('action="/settings/backup/database"', body)
         self.assertIn('action="/settings/backup/database/restore"', body)
         self.assertIn('action="/settings/drive/oauth/connect"', body)
@@ -1197,7 +1459,7 @@ class TestBackupRestore(LoggedInTestCase):
         self.assertNotIn("Download &amp; import statements", body)
         self.assertNotIn("Send test email", body)
 
-    def test_other_settings_tabs_do_not_fetch_drive_backups(self):
+    def test_settings_without_drive_tab_does_not_load_drive_backups(self):
         from unittest.mock import patch
 
         session = DatabaseRepository().get_session()
@@ -1210,11 +1472,23 @@ class TestBackupRestore(LoggedInTestCase):
             session.close()
 
         with patch(
-            "views.settings_view.google_drive_service.list_database_backups"
+            "views.settings_view.google_drive_service.is_oauth_client_configured",
+            return_value=(True, "ready"),
+        ) as oauth_configured, patch(
+            "views.settings_view.google_drive_service.list_database_backups",
+            return_value=[
+                {"id": "file-id", "date": "2026-12-04 10:00:00"}
+            ],
         ) as list_backups:
-            response = self.client.get("/settings?tab=members")
+            response = self.client.get("/settings")
 
         self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertNotIn("2026-12-04 10:00:00", body)
+        self.assertIn('data-drive-state-loaded="false"', body)
+        self.assertIn("tab.dataset.driveStateLoaded !== 'true'", body)
+        self.assertIn("window.location.assign(driveUrl.toString())", body)
+        oauth_configured.assert_not_called()
         list_backups.assert_not_called()
 
     def test_database_backup_and_restore_require_csrf_tokens(self):

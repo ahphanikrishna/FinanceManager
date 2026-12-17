@@ -182,21 +182,47 @@
 
 .fin-card-header {
   display: flex;
-  align-items: center;
-  justify-content: flex-start;
+  align-items: stretch;
+  flex-direction: column;
   gap: 0.75rem;
-  flex-wrap: wrap;
 }
 
-.fin-card-header h3 { margin: 0; }
+.fin-card[data-fin-type="Expenditure"] {
+  --fin-type-accent: var(--danger-color);
+  --fin-type-soft: #fef2f2;
+}
 
-/* Headings mirror the top metric-card colors. */
-.fin-card[data-fin-type="Expenditure"] .fin-card-header h3 { color: #e02424; }
-.fin-card[data-fin-type="Income"] .fin-card-header h3 { color: #10b981; }
-.fin-card[data-fin-type="Investment"] .fin-card-header h3 { color: #3498db; }
-.fin-card[data-fin-type="Transfer"] .fin-card-header h3 { color: #2980b9; }
+.fin-card[data-fin-type="Income"] {
+  --fin-type-accent: var(--success-color);
+  --fin-type-soft: #f0fdf4;
+}
 
-.fin-card-actions { display: flex; gap: 0.5rem; }
+.fin-card[data-fin-type="Investment"] {
+  --fin-type-accent: var(--secondary-color);
+  --fin-type-soft: #eff6ff;
+}
+
+.fin-card[data-fin-type="Transfer"] {
+  --fin-type-accent: var(--warning-color);
+  --fin-type-soft: #fffbeb;
+}
+
+.fin-type-ribbon {
+  background: var(--fin-type-soft);
+  border-left: 5px solid var(--fin-type-accent);
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--fin-type-accent);
+  margin: 0;
+  padding: 0.7rem 1rem;
+  width: 100%;
+}
+
+.fin-card-actions {
+  align-self: flex-end;
+  display: flex;
+  gap: 0.5rem;
+}
 
 .fin-card-total {
   display: flex;
@@ -462,6 +488,28 @@
   margin: 0 0 0.5rem;
   font-size: 0.8rem;
   color: var(--muted-text);
+}
+
+.fin-chart-overall-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0 0 1rem;
+  max-width: 22rem;
+}
+
+.fin-chart-overall-filter label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--muted-text);
+}
+
+.fin-chart-overall-filter select {
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  background: #fff;
+  color: var(--text-color);
 }
 
 .fin-chart-select {

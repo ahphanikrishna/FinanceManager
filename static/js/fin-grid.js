@@ -40,6 +40,8 @@
 
   var chartInits = [];
   var chartInstances = {};
+  var chartSeriesUpdaters = [];
+  var memberSelect = document.getElementById('fin-member-filter');
 
   var cards = document.querySelectorAll('.fin-card');
   Array.prototype.forEach.call(cards, function (card) {
@@ -56,8 +58,23 @@
     var allSeries = (cardData && cardData.trend && cardData.trend['All'])
       || data.labels.map(function () { return 0; });
 
-    function seriesFor(key) {
+    function seriesFor(key, member) {
+      if (member) {
+        var memberTrend = cardData && cardData.trend_by_member
+          && cardData.trend_by_member[member];
+        return (memberTrend && memberTrend[key])
+          || data.labels.map(function () { return 0; });
+      }
       return (cardData && cardData.trend && cardData.trend[key]) || allSeries;
+    }
+
+    function updateChartSeries() {
+      var chart = chartInstances[type];
+      if (!chart) return;
+      var key = select ? select.value : 'All';
+      chart.data.datasets[0].data = seriesFor(key, memberSelect ? memberSelect.value : '');
+      chart.data.datasets[0].label = labelFor(key);
+      chart.update();
     }
 
     function labelFor(key) {
@@ -108,13 +125,14 @@
       if (typeof window.Chart === 'undefined' || !canvas) return;
       var color = COLORS[type] || '#6366f1';
       var key = select ? select.value : 'All';
+      var member = memberSelect ? memberSelect.value : '';
       chartInstances[type] = new Chart(canvas, {
         type: 'line',
         data: {
           labels: data.labels,
           datasets: [{
             label: labelFor(key),
-            data: seriesFor(key),
+            data: seriesFor(key, member),
             borderColor: color,
             backgroundColor: color + '1f',
             fill: true,
@@ -189,18 +207,18 @@
     });
 
     if (select) {
-      select.addEventListener('change', function () {
-        var chart = chartInstances[type];
-        if (chart) {
-          chart.data.datasets[0].data = seriesFor(select.value);
-          chart.data.datasets[0].label = labelFor(select.value);
-          chart.update();
-        }
-      });
+      select.addEventListener('change', updateChartSeries);
     }
 
+    chartSeriesUpdaters.push(updateChartSeries);
     recalc();
   });
+
+  if (memberSelect) {
+    memberSelect.addEventListener('change', function () {
+      chartSeriesUpdaters.forEach(function (update) { update(); });
+    });
+  }
 
   // Charts are created lazily so the canvas has real dimensions the first
   // time the graphs tab is shown.

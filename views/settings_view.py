@@ -58,14 +58,30 @@ def settings():
             active_tab = "members"
         categories = _get_entities(session, Category)
         category_types = ("Expenditure", "Income", "Investment", "Transfer")
+        drive_state = (
+            _drive_state(session)
+            if active_tab == "drive"
+            else {
+                "oauth_configured": False,
+                "oauth_reason": "",
+                "account_email": None,
+                "backups": [],
+                "backup_error": None,
+                "csrf_token": "",
+            }
+        )
         return render_template(
             "settings.html",
             accounts=_get_entities(session, Account),
             categories=categories,
             categories_by_type={
-                category_type: [
-                    category for category in categories if category.type == category_type
-                ]
+                category_type: sorted(
+                    (category for category in categories if category.type == category_type),
+                    key=lambda category: (
+                        (category.Category or "").casefold(),
+                        (category.subcategory or "").casefold(),
+                    ),
+                )
                 for category_type in category_types
             },
             category_options=sorted(
@@ -81,19 +97,19 @@ def settings():
             ),
             members=_get_entities(session, Member),
             active_tab=active_tab,
-            drive=_drive_state(session, load_backups=active_tab == "drive"),
+            drive=drive_state,
             profile={"username": current_user.username, "email": current_user.email},
         )
     finally:
         session.close()
 
 
-def _drive_state(session, load_backups=False):
+def _drive_state(session):
     oauth_configured, oauth_reason = google_drive_service.is_oauth_client_configured()
     oauth_user = session.get(User, current_user.id)
     backups = []
     backup_error = None
-    if load_backups and oauth_user and oauth_user.drive_oauth_credentials:
+    if oauth_user and oauth_user.drive_oauth_credentials:
         from cryptography.fernet import InvalidToken
         from google.auth.exceptions import GoogleAuthError
         from googleapiclient.errors import HttpError

@@ -17,7 +17,7 @@
     <button class="settings-tab {% if active_tab == 'members' %}active{% endif %}" id="tab-members" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'members' else 'false' }}" aria-controls="panel-members" data-settings-tab="members">Members</button>
     <button class="settings-tab {% if active_tab == 'accounts' %}active{% endif %}" id="tab-accounts" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'accounts' else 'false' }}" aria-controls="panel-accounts" data-settings-tab="accounts">Accounts</button>
     <button class="settings-tab {% if active_tab == 'categories' %}active{% endif %}" id="tab-categories" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'categories' else 'false' }}" aria-controls="panel-categories" data-settings-tab="categories">Categories</button>
-    <button class="settings-tab {% if active_tab == 'drive' %}active{% endif %}" id="tab-drive" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'drive' else 'false' }}" aria-controls="panel-drive" data-settings-tab="drive">Google Drive</button>
+    <button class="settings-tab {% if active_tab == 'drive' %}active{% endif %}" id="tab-drive" type="button" role="tab" aria-selected="{{ 'true' if active_tab == 'drive' else 'false' }}" aria-controls="panel-drive" data-settings-tab="drive" data-drive-state-loaded="{{ 'true' if active_tab == 'drive' else 'false' }}">Google Drive</button>
 </div>
 
 <div class="settings-panels">
@@ -132,26 +132,47 @@
             </div>
             <button class="btn btn-success" type="submit">Add category</button>
         </form>
-        <div class="category-columns">
-            {% for category_type in ['Expenditure', 'Income', 'Investment', 'Transfer'] %}
-            <div class="category-column">
-                <h4>{{ category_type }}</h4>
-                {% for category in categories_by_type[category_type] %}
-                <div class="category-item">
-                    <div class="settings-value">
-                        <strong>{{ category.Category }}</strong>
-                        {% if category_type in ['Expenditure', 'Transfer'] %}
-                        <span>{{ category.subcategory }}</span>
-                        {% endif %}
-                    </div>
-                    <form action="{{ url_for('settings.delete_entity', entity='categories', entity_id=category.id) }}" method="POST">
-                        <button class="btn btn-danger btn-sm" type="submit">Delete</button>
-                    </form>
+        {% set category_type_labels = [('Expenditure', 'Expenditures'), ('Income', 'Income'), ('Investment', 'Investments'), ('Transfer', 'Transfers')] %}
+        <div class="category-type-tabs" role="tablist" aria-label="Category types">
+            {% for category_type, section_title in category_type_labels %}
+            <button class="category-type-tab{% if loop.first %} active{% endif %}" id="category-type-tab-{{ loop.index }}" type="button" role="tab" aria-selected="{{ 'true' if loop.first else 'false' }}" aria-controls="category-type-panel-{{ loop.index }}" data-category-type-tab="{{ category_type }}">{{ section_title }}</button>
+            {% endfor %}
+        </div>
+        <div class="category-type-panels">
+            {% for category_type, section_title in category_type_labels %}
+            <section class="category-type-panel{% if loop.first %} active{% endif %}" id="category-type-panel-{{ loop.index }}" role="tabpanel" aria-labelledby="category-type-tab-{{ loop.index }}" data-category-type-panel="{{ category_type }}" {% if not loop.first %}hidden{% endif %}>
+                <div class="category-table-scroll">
+                    <table class="settings-category-table" data-category-table="{{ category_type }}">
+                        <thead>
+                            <tr>
+                                <th scope="col" aria-sort="ascending">Category</th>
+                                <th scope="col">Subcategory</th>
+                            </tr>
+                            <tr class="category-filter-row">
+                                <th><input type="search" data-category-filter="category" placeholder="Filter categories" aria-label="Filter {{ section_title }} by category"></th>
+                                <th><input type="search" data-category-filter="subcategory" placeholder="Filter subcategories" aria-label="Filter {{ section_title }} by subcategory"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for category in categories_by_type[category_type] %}
+                            <tr data-category-row data-category="{{ category.Category }}" data-subcategory="{{ category.subcategory or '' }}">
+                                <td>{{ category.Category }}</td>
+                                <td>
+                                    <div class="category-subcategory-cell">
+                                        <span>{{ category.subcategory or '—' }}</span>
+                                        <form action="{{ url_for('settings.delete_entity', entity='categories', entity_id=category.id) }}" method="POST">
+                                            <button class="btn btn-danger btn-sm" type="submit">Delete</button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr><td class="empty-state" colspan="2">None yet.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
                 </div>
-                {% else %}
-                <p class="empty-state">None yet.</p>
-                {% endfor %}
-            </div>
+            </section>
             {% endfor %}
         </div>
     </section>
@@ -231,6 +252,15 @@
     document.querySelectorAll('[data-settings-tab]').forEach((tab) => {
         tab.addEventListener('click', () => {
             const selected = tab.dataset.settingsTab;
+            if (selected === 'drive' && tab.dataset.driveStateLoaded !== 'true') {
+                const driveUrl = new URL(window.location.href);
+                driveUrl.searchParams.set('tab', 'drive');
+                window.location.assign(driveUrl.toString());
+                return;
+            }
+            if (selected !== 'drive' && document.getElementById('panel-drive').classList.contains('active')) {
+                document.getElementById('tab-drive').dataset.driveStateLoaded = 'false';
+            }
 
             document.querySelectorAll('[data-settings-tab]').forEach((item) => {
                 const active = item.dataset.settingsTab === selected;
@@ -240,6 +270,39 @@
 
             document.querySelectorAll('[data-settings-panel]').forEach((panel) => {
                 const active = panel.dataset.settingsPanel === selected;
+                panel.classList.toggle('active', active);
+                panel.hidden = !active;
+            });
+        });
+    });
+
+    document.querySelectorAll('[data-category-table]').forEach((table) => {
+        const filters = Array.from(table.querySelectorAll('[data-category-filter]'));
+        const rows = Array.from(table.querySelectorAll('[data-category-row]'));
+        const filterRows = () => {
+            rows.forEach((row) => {
+                row.hidden = !filters.every((filter) => {
+                    const query = filter.value.trim().toLowerCase();
+                    const value = (row.dataset[filter.dataset.categoryFilter] || '').toLowerCase();
+                    return !query || value.includes(query);
+                });
+            });
+        };
+        filters.forEach((filter) => filter.addEventListener('input', filterRows));
+    });
+
+    const categoryTypeTabs = Array.from(document.querySelectorAll('[data-category-type-tab]'));
+    const categoryTypePanels = Array.from(document.querySelectorAll('[data-category-type-panel]'));
+    categoryTypeTabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+            const selectedType = tab.dataset.categoryTypeTab;
+            categoryTypeTabs.forEach((item) => {
+                const active = item.dataset.categoryTypeTab === selectedType;
+                item.classList.toggle('active', active);
+                item.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            categoryTypePanels.forEach((panel) => {
+                const active = panel.dataset.categoryTypePanel === selectedType;
                 panel.classList.toggle('active', active);
                 panel.hidden = !active;
             });

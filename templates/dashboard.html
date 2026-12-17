@@ -113,7 +113,7 @@
     {% for card in fin_grid.cards %}
     <section class="card fin-card" data-fin-type="{{ card.type }}" aria-label="{{ card.label }} card">
         <div class="fin-card-header">
-            <h3>{{ card.label }}</h3>
+        <h3 class="fin-type-ribbon">{{ card.label }}</h3>
             <div class="fin-card-actions">
                 <button type="button" class="btn btn-sm" data-fin-action="all">Select All</button>
                 <button type="button" class="btn btn-sm" data-fin-action="none">Select None</button>
@@ -181,6 +181,15 @@
 <section class="dash-panel" data-dash-panel="graphs" hidden role="tabpanel">
 <section class="card fin-charts" aria-label="Monthly trend charts">
     <h3>Monthly trends ({{ fin_grid.labels|length }} months)</h3>
+    <div class="fin-chart-overall-filter">
+        <label for="fin-member-filter">Member</label>
+        <select id="fin-member-filter" aria-label="Filter all trend graphs by member">
+            <option value="" selected>All members</option>
+            {% for member in members %}
+            <option value="{{ member }}">{{ member }}</option>
+            {% endfor %}
+        </select>
+    </div>
     <div class="fin-chart-grid">
         {% for card in fin_grid.cards %}
         <div class="fin-chart" data-fin-type="{{ card.type }}">
